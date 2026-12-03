@@ -6,15 +6,15 @@ import { applySettings } from "./settings.js";
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const url = (u) => (/^https?:\/\//i.test(u || "") ? esc(u) : "#");
-const state = { user: null, officer: false, announcements: [], projects: [], notes: [], users: [], messages: [], members: [], officers: [], signups: [], pending: false, sms: null, nick: "", smsList: [], links: [], publicLinks: [], publicNotes: [], pages: [], pubDoc: null, setDoc: null, teamPerms: {}, blocked: [], mirrored: false, preview: false, canPreview: false, slack: null, slackErr: "", slackLoading: false };
+const state = { user: null, officer: false, announcements: [], projects: [], notes: [], users: [], messages: [], members: [], officers: [], signups: [], pending: false, sms: null, nick: "", smsList: [], links: [], publicLinks: [], publicNotes: [], pages: [], pubDoc: null, setDoc: null, teamPerms: {}, blocked: [], mirrored: false, preview: false, canPreview: false, tasks: [], userState: {}, homeTab: "mine", chat: { id: "", msgs: [], unsub: null } };
 const team = (id) => C.teams.find((t) => t.id === id);
 const chip = (id) => { const t = team(id); return t ? `<span class="chip" style="--c:${esc(t.color)}">${esc(t.name)}</span>` : id === "all" ? `<span class="chip">All org</span>` : ""; };
 
 document.documentElement.style.setProperty("--accent", C.accent);
 document.documentElement.style.setProperty("--red", C.accent2);
 const pageTitle = () => (/hub/i.test(C.orgName) ? C.orgName : C.orgName + " Hub");
-document.title = pageTitle();
-$("#brand").textContent = C.orgName;
+const setBrand = () => { $("#brand").innerHTML = `<span class="logo">${esc((C.orgName || "?").trim().slice(0, 1).toUpperCase())}</span>${esc(C.orgName)}`; document.title = pageTitle(); };
+setBrand();
 $("#demo").hidden = fb.configured;
 
 // ---------- dates ----------
@@ -27,12 +27,18 @@ const rel = (n) => (n === 0 ? "today" : n === 1 ? "tomorrow" : n > 1 ? `in ${n} 
 const cls = (n) => (n < 0 ? "late" : n <= 3 ? "soon" : "");
 const ms = (x) => x?.toMillis?.() ?? (typeof x === "number" ? x : 0);
 
+const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+// Projects made before checkpoints were chosen per project still show the automatic ones, until an officer switches them over.
 function checkpoints(p) {
-  if (!p.due || p.parent) return []; // folders and sub-projects (like meetings) have no checkpoints
+  if (!p.due || p.parent || p.cp === "tasks") return [];
   const due = parse(p.due);
   return C.milestones.map((m, i) => ({ i, label: m.label, date: addDays(due, -7 * m.weeks), done: (p.done || []).includes(i) }));
 }
-const progress = (p) => !C.milestones.length || !p.due ? 0 : Math.round((100 * (p.done || []).length) / C.milestones.length);
+const progress = (p) => {
+  if (p.cp === "tasks") { const t = tasksOf(p.id); return t.length ? Math.round((100 * t.filter((x) => x.done).length) / t.length) : 0; }
+  return !C.milestones.length || !p.due ? 0 : Math.round((100 * (p.done || []).length) / C.milestones.length);
+};
 
 // ---------- generic form dialog ----------
 function openForm(title, fields, onSubmit) {
@@ -62,19 +68,39 @@ const teamOpts = (all) => [...(all ? [{ value: "all", label: "All org" }] : []),
 // ---------- views ----------
 const MEMBER_TABS = ["home", "calendar", "profile"]; // everything a plain member can open
 // ---------- Top bar: Start here, Home, then Operations / Communications / Settings menus ----------
-const NAV_LABEL = { start: "Start here", home: "Home", teams: "Teams", projects: "Projects", notes: "Meeting notes", drive: "Drive", requests: "Requests", calendar: "Calendar", slack: "Channels", messages: "Messages", people: "People", profile: "Profile", settings: "Hub settings" };
-const NAV_GROUPS = [["Operations", ["teams", "projects", "notes", "drive", "requests", "calendar"]], ["Communications", ["slack", "messages", "people"]], ["Settings", ["profile", "settings"]]];
-const navVisible = (k) => (k === "slack" ? !!(C.slack?.endpoint || !fb.configured) : k === "people" || k === "settings" ? isSenior() : true);
+const NAV_LABEL = { start: "Start here", home: "Home", teams: "Teams", projects: "Projects", notes: "Meeting notes", drive: "Drive", requests: "Requests", calendar: "Calendar", messages: "Messages", people: "People", profile: "Profile", settings: "Hub settings" };
+const NAV_GROUPS = [["Operations", ["teams", "projects", "notes", "drive", "requests", "calendar"]], ["Communications", ["messages", "people"]], ["Settings", ["profile", "settings"]]];
+const navVisible = (k) => (k === "people" || k === "settings" ? isSenior() : true);
 let openMenu = "";
-function navHtml(r, unread) {
-  const link = (k) => `<a href="#${k}" class="${k === r ? "on" : ""}">${NAV_LABEL[k]}${k === "messages" && unread ? ` <span class="badge">${unread}</span>` : ""}</a>`;
+
+// ---------- Alert bubbles: they show what needs you, and go away once you've dealt with it ----------
+const mineTasks = () => state.tasks.filter((t) => !t.done && key(t.assignee || "") === me()); // checkpoints assigned to me
+const teamAskTasks = () => (myTeam() ? state.tasks.filter((t) => !t.done && !t.assignee && t.team === myTeam()) : []); // handed to my team, nobody took it yet
+const seenProjects = () => state.userState.seenProjects || [];
+const onMe = (p) => (p.assignees || []).some((e) => key(e) === me());
+const newOnPlate = () => state.projects.filter((p) => onMe(p) && !seenProjects().includes(p.id)); // projects I was added to and haven't opened
+const pendingList = () => { const have = new Set([...state.officers, ...state.members].map((d) => key(d.id))); return dedupe(state.signups).filter((u) => !have.has(key(u.id))); };
+function badges() {
+  if (!state.officer) return {};
+  const mine = mineTasks().length + newOnPlate().length;
+  return { home: mine, projects: mine, teams: teamAskTasks().length, messages: unreadCount(), people: isSenior() ? pendingList().length : 0 };
+}
+const bub = (n) => (n ? ` <span class="badge">${n > 9 ? "9+" : n}</span>` : "");
+function navHtml(r) {
+  const bd = badges();
+  const link = (k) => `<a href="#${k}" class="${k === r ? "on" : ""}">${NAV_LABEL[k]}${bub(bd[k])}</a>`;
   if (!state.officer) return MEMBER_TABS.map(link).join(""); // members: Home, Calendar, Profile
   return link("start") + link("home") + NAV_GROUPS.map(([g, ks]) => {
     const shown = ks.filter(navVisible);
     if (!shown.length) return "";
-    return `<div class="grp"><button type="button" class="grpbtn ${shown.includes(r) ? "on" : ""}" data-g="${g}" aria-expanded="false">${g} ▾${g === "Communications" && unread ? ` <span class="badge">${unread}</span>` : ""}</button><div class="menu" role="menu" hidden>${shown.map(link).join("")}</div></div>`;
+    const total = shown.reduce((s, k) => s + (bd[k] || 0), 0);
+    return `<div class="grp"><button type="button" class="grpbtn ${shown.includes(r) ? "on" : ""}" data-g="${g}" aria-expanded="false">${g} ▾${bub(total)}</button><div class="menu" role="menu" hidden>${shown.map(link).join("")}</div></div>`;
   }).join("");
 }
+const saveSeen = (ids) => { state.userState.seenProjects = ids; fb.mergeItem("userState", me(), { seenProjects: ids }).catch(() => {}); };
+function markSeen(pid) { const p = projOf(pid); if (state.officer && p && onMe(p) && !seenProjects().includes(pid)) saveSeen([...seenProjects(), pid]); }
+// The first visit after this feature exists: what's already assigned to you counts as seen, so only NEW assignments alert.
+function initSeen() { if (!state.officer || state.userState.seenProjects || !state.projects.length) return; saveSeen(state.projects.filter(onMe).map((p) => p.id)); }
 // The menu is positioned from the button, so the sideways-scrolling tab strip can't clip it.
 function toggleMenu(g, forceOpen) {
   document.querySelectorAll("#nav .menu").forEach((m) => { m.hidden = true; });
@@ -104,17 +130,44 @@ const annList = (list) => list.length ? list.map((a) => `<div class="card ${a.pi
 const linkButtons = () => [...state.publicLinks].sort((a, b) => ms(a.created) - ms(b.created)).map((l) => `<div class="row" style="margin:6px 0;flex-wrap:nowrap"><a class="btn" style="flex:1;text-align:center;padding:10px" target="_blank" rel="noopener" href="${url(l.url)}">${esc(l.name)}</a>${state.officer ? `<button class="btn sm del" data-a="del" data-c="publicLinks" data-id="${esc(l.id)}" title="Remove">×</button>` : ""}</div>`).join("");
 const calSrc = (extra = "") => `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(C.calendarId)}&ctz=${encodeURIComponent(C.calendarTimezone)}&showTitle=0${extra}`;
 
-// Officer home: the same as before, plus member announcements and member links so officers can manage what members see.
+// ---------- Home: "My things" and "Whole org" tabs, then announcements and links ----------
+const byDate = (a, b) => (a.date || "9999").localeCompare(b.date || "9999");
+const projOf = (id) => state.projects.find((p) => p.id === id);
+const taskDue = (t) => (t.date ? daysFrom(parse(t.date)) : null);
+const dueTag = (t) => { const n = taskDue(t); return n === null ? "" : `<span class="due ${cls(n)}">${fmt(parse(t.date))} · ${rel(n)}</span>`; };
+const holderChip = (t) => (t.assignee ? personChip(t.assignee) : t.team ? chip(t.team) + ' <span class="muted">(nobody has picked it up)</span>' : '<span class="chip" style="--c:#999">unassigned</span>');
+
+function homeMine() {
+  const todo = mineTasks().sort(byDate), asks = teamAskTasks().sort(byDate), fresh = newOnPlate(), mineProj = state.projects.filter(onMe);
+  const sec = (title, inner) => `<h3 style="margin:16px 0 6px">${title}</h3>${inner}`;
+  const parts = [];
+  if (fresh.length) parts.push(sec("🆕 New on your plate", `<ul class="list">${fresh.map((p) => `<li><div class="row"><span>You were added to <a href="#projects/${esc(p.id)}"><strong>${esc(projName(p))}</strong></a></span><button class="btn sm" data-a="proj-seen" data-id="${esc(p.id)}">Got it</button></div></li>`).join("")}</ul>`));
+  if (todo.length) parts.push(sec("✅ To do", `<ul class="list">${todo.map((t) => taskRow(t)).join("")}</ul>`));
+  if (asks.length) parts.push(sec(`🙋 Asked of ${esc(team(myTeam())?.name || "your team")}`, `<ul class="list">${asks.map((t) => taskRow(t)).join("")}</ul>`));
+  if (mineProj.length) parts.push(sec("📌 Projects you're on", `<ul class="list">${mineProj.map((p) => `<li><a href="#projects/${esc(p.id)}"><strong>${esc(projName(p))}</strong></a>${p.due ? ` <span class="muted">${fmt(parse(p.due))}</span>` : ""}</li>`).join("")}</ul>`));
+  return parts.length ? parts.join("") : `<p class="empty">You're all caught up 🎉</p>`;
+}
+function homeOrg() {
+  const items = [
+    ...state.tasks.filter((t) => !t.done && t.date && taskDue(t) <= 14).map((t) => ({ n: taskDue(t), html: taskRow(t) })),
+    ...state.projects.flatMap((p) => checkpoints(p).filter((c) => !c.done).map((c) => ({ ...c, p, n: daysFrom(c.date) }))).filter((c) => c.n <= 14)
+      .map((c) => ({ n: c.n, html: `<li><div class="row"><span><strong>${esc(c.p.name)}</strong> ${chip(c.p.owner)}</span><span class="due ${cls(c.n)}">${rel(c.n)}</span></div><div class="muted">${esc(c.label)} · ${fmt(c.date)}</div></li>` })),
+  ].sort((a, b) => a.n - b.n).slice(0, 30);
+  return items.length ? `<ul class="list">${items.map((i) => i.html).join("")}</ul>` : `<p class="empty">Nothing due in the next two weeks. 🎉</p>`;
+}
+function homeTabs() {
+  const n = mineTasks().length + newOnPlate().length + teamAskTasks().length;
+  const tab = (id, label, count) => `<button type="button" class="tab ${state.homeTab === id ? "on" : ""}" data-a="home-tab" data-t="${id}">${label}${bub(count)}</button>`;
+  return `<div class="card" style="grid-column:1/-1"><div class="tabs">${tab("mine", "My things", n)}${tab("org", "Whole org · coming up soon", 0)}</div>${state.homeTab === "org" ? homeOrg() : homeMine()}</div>`;
+}
+
+// Officer home: my things / whole org, plus member announcements and member links so officers can manage what members see.
 function viewHome() {
-  const upcoming = state.projects.flatMap((p) => checkpoints(p).filter((c) => !c.done).map((c) => ({ ...c, p, n: daysFrom(c.date) })))
-    .filter((c) => c.n <= 14).sort((a, b) => a.n - b.n);
   const notes = [...state.notes].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
   return `
-  <div class="row"><h1>Next 14 days</h1><span class="muted">Checkpoints from every project, soonest first</span></div>
+  <div class="row"><h1>Hi, ${esc(myName())} 👋</h1></div>
   <div class="grid cols-2" style="margin-top:12px">
-    <div class="card"><h2>Coming up</h2>${upcoming.length ? `<ul class="list">${upcoming.map((c) => `
-      <li><div class="row"><span><strong>${esc(c.p.name)}</strong> ${chip(c.p.owner)}</span><span class="due ${cls(c.n)}">${rel(c.n)}</span></div>
-      <div class="muted">${esc(c.label)} · ${fmt(c.date)}</div></li>`).join("")}</ul>` : `<p class="empty">Nothing due in the next two weeks. 🎉</p>`}</div>
+    ${homeTabs()}
 
     <div class="card"><div class="row"><h2>Officer announcements</h2>${officerBtn("+ Post", "addAnn", 'data-aud="officers"')}</div>${annList(sortedAnns("officers"))}</div>
 
@@ -149,26 +202,30 @@ function noteLi(n) {
   return `<li><div class="row"><span><a target="_blank" rel="noopener" href="${url(n.url || n.slides)}"><strong>${esc(n.title)}</strong></a>${n.url && n.slides ? ` <a class="btn sm" target="_blank" rel="noopener" href="${url(n.slides)}">Slides</a>` : ""} ${chip(n.team)}${shareChip(n)}${pr ? `<span class="muted">· <a href="#projects/${esc(pr.id)}">${esc(projName(pr))}</a></span>` : ""}</span><span class="muted">${fmt(parse(n.date))} ${state.officer ? `<button class="btn sm" data-a="note-edit" data-id="${esc(n.id)}">Edit</button> ` : ""}${delBtn("notes", n.id)}</span></div></li>`;
 }
 
+const askTasksFor = (id) => state.tasks.filter((t) => !t.done && t.team === id && projOf(t.projectId)?.owner !== id).sort(byDate);
+const legacyAsksFor = (id) => state.projects.filter((p) => p.cp !== "tasks" && (p.needsFrom || []).includes(id) && p.owner !== id && !p.parent);
 function viewTeams(id) {
   if (!id) return `<h1>Teams</h1><div class="grid cols-3">${C.teams.map((t) => {
-    const open = state.projects.filter((p) => p.owner === t.id).length, asks = state.projects.filter((p) => (p.needsFrom || []).includes(t.id) && p.owner !== t.id).length;
+    const open = state.projects.filter((p) => p.owner === t.id).length, asks = askTasksFor(t.id).length + legacyAsksFor(t.id).length;
     return `<a class="card" href="#teams/${t.id}" style="text-decoration:none;color:inherit;border-top:5px solid ${esc(t.color)}"><h2>${esc(t.name)}</h2><p class="muted">${esc(t.desc)}</p><div class="muted">${open} project${open === 1 ? "" : "s"} · ${asks} ask${asks === 1 ? "" : "s"} from others</div></a>`;
   }).join("")}</div>`;
   const t = team(id); if (!t) return `<p>Team not found.</p>`;
-  const own = state.projects.filter((p) => p.owner === id && !p.parent), asks = state.projects.filter((p) => (p.needsFrom || []).includes(id) && p.owner !== id && !p.parent);
+  const own = state.projects.filter((p) => p.owner === id && !p.parent), at = askTasksFor(id), la = legacyAsksFor(id);
   const notes = state.notes.filter((n) => n.team === id).sort((a, b) => b.date.localeCompare(a.date));
+  const chat = state.officer ? (canChatTeam(id) ? chatCard("team-" + id, "Team chat") : `<div class="card"><h2>Team chat</h2><p class="muted">Only ${esc(t.name)}'s officers and the President can see this chat.</p></div>`) : "";
   return `<p><a href="#teams">← All teams</a></p><div class="row"><h1>${chip(id)} ${esc(t.name)}</h1><span>
     ${["slack", "drive"].filter((k) => t[k] && t[k] !== "#").map((k) => `<a class="btn sm" target="_blank" rel="noopener" href="${url(t[k])}">${k[0].toUpperCase() + k.slice(1)}</a>`).join(" ")}</span></div><p class="muted">${esc(t.desc)}</p>
   <div class="grid cols-2">
-    <div class="card"><h2>Asks from other teams</h2><p class="muted">Projects that need something from ${esc(t.name)}.</p>${asks.length ? `<ul class="list">${asks.map((p) => { const nx = checkpoints(p).find((c) => !c.done); return `<li><strong>${esc(p.name)}</strong> ${chip(p.owner)}<div class="muted">${nx ? `${esc(nx.label)} · <span class="due ${cls(daysFrom(nx.date))}">${rel(daysFrom(nx.date))}</span>` : "All checkpoints done"}</div></li>`; }).join("")}</ul>` : `<p class="empty">No open asks.</p>`}</div>
-    <div class="card"><h2>${esc(t.name)} projects</h2>${own.length ? `<ul class="list">${own.map((p) => `<li><strong>${esc(p.name)}</strong> <span class="muted">${p.due ? "due " + fmt(parse(p.due)) + " · " + progress(p) + "%" : "folder"}</span></li>`).join("")}</ul>` : `<p class="empty">None yet.</p>`}</div>
-    ${teamChannels(t)}
+    <div class="card"><h2>Asks from other teams</h2><p class="muted">Checkpoints other teams handed to ${esc(t.name)}, and projects that need something from ${esc(t.name)}.</p>${at.length || la.length ? `<ul class="list">${at.map((x) => taskRow(x)).join("")}${la.map((p) => { const nx = checkpoints(p).find((c) => !c.done); return `<li><strong>${esc(p.name)}</strong> ${chip(p.owner)}<div class="muted">${nx ? `${esc(nx.label)} · <span class="due ${cls(daysFrom(nx.date))}">${rel(daysFrom(nx.date))}</span>` : "All checkpoints done"}</div></li>`; }).join("")}</ul>` : `<p class="empty">No open asks.</p>`}</div>
+    <div class="card"><h2>${esc(t.name)} projects</h2>${own.length ? `<ul class="list">${own.map((p) => `<li><a href="#projects/${esc(p.id)}"><strong>${esc(p.name)}</strong></a> <span class="muted">${p.due ? "due " + fmt(parse(p.due)) + " · " : ""}${progress(p)}%</span></li>`).join("")}</ul>` : `<p class="empty">None yet.</p>`}</div>
+    ${chat}
     ${teamRosterCards(t)}
     <div class="card"><h2>Meeting notes</h2>${notes.length ? `<ul class="list">${notes.map(noteLi).join("")}</ul>` : `<p class="empty">None yet.</p>`}</div>
   </div>`;
 }
 
-// ---------- Projects: nested sub-projects, descriptions, and assignments to teams and people ----------
+
+// ---------- Projects: nested sub-projects, descriptions, people, and checkpoints chosen per project ----------
 const ancestors = (p) => {
   const out = [], seen = new Set([p.id]);
   for (let cur = p; cur.parent && !seen.has(cur.parent);) {
@@ -201,25 +258,74 @@ const projectFields = (p = {}, withDate = true) => [
   { name: "owner", label: "Lead team", type: "select", options: teamOpts(), value: p.owner },
   { name: "needsFrom", label: "Other teams involved", type: "checks", options: teamOpts(), value: p.needsFrom },
   { name: "assignees", label: "People assigned", type: "checks", scroll: true, options: peopleOpts(), value: p.assignees },
-  ...(withDate ? [{ name: "due", label: "Due / event date (optional; a date on a top-level project adds automatic checkpoints)", type: "date", value: p.due }] : []),
+  ...(withDate ? [{ name: "due", label: "Due / event date (optional)", type: "date", value: p.due }] : []),
 ];
+// Older projects' automatic checkpoints (before checkpoints were chosen per project).
 const cpRows = (p) => checkpoints(p).map((c) => `<div class="cp ${c.done ? "done" : ""}"><input type="checkbox" style="width:auto" ${c.done ? "checked" : ""} ${canDates(p) ? "" : "disabled"} data-a="tog" data-id="${esc(p.id)}" data-i="${c.i}"><span>${esc(c.label)} <span class="muted">· ${fmt(c.date)}</span></span></div>`).join("");
 
+// ---- checkpoints are tasks: each has a person and/or a team, a date, and a trail of who handed it to whom ----
+const tasksOf = (pid) => state.tasks.filter((t) => t.projectId === pid);
+const isHolder = (t) => key(t.assignee || "") === me() || (!t.assignee && !!t.team && t.team === myTeam()); // assigned to me, or handed to my team and not taken yet
+const handedTo = (h) => (h.to ? nameOf(h.to) : h.toTeam ? (team(h.toTeam)?.name || h.toTeam) + " team" : "no one in particular");
+const lastHandoff = (t) => { const h = (t.history || []).at(-1); if (!h) return ""; return `<div class="muted" style="font-size:.78rem">${h.note === "Added" ? "Added" : "Handed to " + esc(handedTo(h))} by ${esc(nameOf(h.by))}, ${fmt(new Date(h.at))}${h.note && h.note !== "Added" && h.note !== "Took it" ? ` · “${esc(h.note)}”` : ""}</div>`; };
+const historyHtml = (t) => { const h = t.history || []; return h.length ? `<details class="hist"><summary>Trail (${h.length})</summary><ul style="margin:4px 0;padding-left:18px">${h.map((x) => `<li class="muted">${fmt(new Date(x.at))} · ${esc(nameOf(x.by))} ${x.note === "Added" ? "added it for" : x.note === "Took it" ? "took it" : "handed it to"} ${x.note === "Took it" ? "" : esc(handedTo(x))}${x.note && !["Added", "Took it"].includes(x.note) ? ` · “${esc(x.note)}”` : ""}</li>`).join("")}</ul></details>` : ""; };
+function taskRow(t, o = {}) {
+  const pr = projOf(t.projectId), holder = isHolder(t), manage = pr ? canDates(pr) : false, can = holder || manage;
+  return `<li class="task ${t.done ? "done" : ""}"><div class="row" style="flex-wrap:nowrap;align-items:flex-start;gap:10px">
+   <input type="checkbox" style="width:auto;margin-top:5px" ${t.done ? "checked" : ""} ${can ? "" : "disabled"} data-a="task-tog" data-id="${esc(t.id)}" aria-label="Done">
+   <span style="flex:1;min-width:0"><strong>${esc(t.label)}</strong>${!o.noProject && pr ? ` <a href="#projects/${esc(pr.id)}" class="muted">${esc(projName(pr))}</a>` : ""}<div>${holderChip(t)} ${dueTag(t)}</div>${o.full ? historyHtml(t) : lastHandoff(t)}</span>
+   <span style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">${!t.done && !t.assignee && t.team && t.team === myTeam() ? `<button class="btn pri sm" data-a="task-take" data-id="${esc(t.id)}">Take it</button>` : ""}${!t.done && can ? `<button class="btn sm" data-a="task-hand" data-id="${esc(t.id)}">Hand off</button>` : ""}${o.full && manage ? `<button class="btn sm" data-a="task-edit" data-id="${esc(t.id)}">Edit</button><button class="btn sm del" data-a="task-del" data-id="${esc(t.id)}" title="Delete">×</button>` : ""}</span></div></li>`;
+}
+const taskFields = (t = {}) => [
+  { name: "label", label: "What needs to happen", required: true, value: t.label },
+  { name: "date", label: "Due date (optional)", type: "date", value: t.date },
+  { name: "assignee", label: "Who's doing it", type: "select", value: t.assignee || "", options: [{ value: "", label: "(not a particular person)" }, ...peopleOpts()] },
+  { name: "team", label: "Or ask a team to do it", type: "select", value: t.team || "", options: [{ value: "", label: "(no team)" }, ...teamOpts()] },
+];
+// "Waiting on: Alex (2, 1 overdue) · Finance team (1)"
+function waitingLine(ts) {
+  const open = ts.filter((t) => !t.done);
+  if (!open.length) return `<p class="muted" style="margin:6px 0">Everything here is done 🎉</p>`;
+  const g = new Map();
+  for (const t of open) {
+    const k = t.assignee ? nameOf(t.assignee) : t.team ? (team(t.team)?.name || t.team) + " team" : "Nobody yet", cur = g.get(k) || { n: 0, late: 0 };
+    cur.n++; if (t.date && taskDue(t) < 0) cur.late++; g.set(k, cur);
+  }
+  return `<p class="muted" style="margin:6px 0">Waiting on: ${[...g].map(([k, v]) => `<strong>${esc(k)}</strong> (${v.n}${v.late ? `, <span class="due late">${v.late} overdue</span>` : ""})`).join(" · ")}</p>`;
+}
+// Everyone's dashboard: every open checkpoint, grouped by who has it right now.
+function holdingCard() {
+  const open = state.tasks.filter((t) => !t.done);
+  if (!open.length) return "";
+  const groups = new Map();
+  for (const t of open) { const k = t.assignee ? "p:" + key(t.assignee) : t.team ? "t:" + t.team : "u:"; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
+  const label = (k) => (k[0] === "p" ? nameOf(k.slice(2)) : k[0] === "t" ? (team(k.slice(2))?.name || k.slice(2)) + " team (nobody has picked these up)" : "Unassigned");
+  const late = (l) => l.filter((t) => t.date && taskDue(t) < 0).length;
+  const rows = [...groups].sort((a, b) => late(b[1]) - late(a[1]) || b[1].length - a[1].length).map(([k, l]) => {
+    const s = [...l].sort(byDate);
+    return `<li><div class="row"><strong>${esc(label(k))}</strong><span class="muted">${l.length} open${late(l) ? ` · <span class="due late">${late(l)} overdue</span>` : ""}</span></div><div class="muted" style="font-size:.85rem">${s.slice(0, 3).map((t) => `${esc(t.label)} <a href="#projects/${esc(t.projectId)}">(${esc(projOf(t.projectId)?.name || "project")}${t.date ? ", " + fmt(parse(t.date)) : ""})</a>`).join(" · ")}${l.length > 3 ? ` · +${l.length - 3} more` : ""}</div></li>`;
+  });
+  return `<div class="card" style="margin-bottom:16px"><h2>Who's holding what</h2><p class="muted">Every open checkpoint and who has it right now. Open a project to hand one off.</p><ul class="list">${rows.join("")}</ul></div>`;
+}
+const ensureOnProject = async (p, email) => { if (email && !(p.assignees || []).some((e) => key(e) === key(email))) await fb.updateItem("projects", p.id, { assignees: [...(p.assignees || []), key(email)] }); };
+
 function projCard(p) {
-  const n = p.due ? daysFrom(parse(p.due)) : null, subs = state.projects.filter((x) => x.parent === p.id).length, tracked = checkpoints(p).length > 0;
+  const n = p.due ? daysFrom(parse(p.due)) : null, subs = state.projects.filter((x) => x.parent === p.id).length, useTasks = p.cp === "tasks", ts = tasksOf(p.id), tracked = useTasks ? ts.length > 0 : checkpoints(p).length > 0;
+  const open = ts.filter((t) => !t.done).sort(byDate);
   return `<div class="card"><div class="row"><h2><a href="#projects/${esc(p.id)}" style="text-decoration:none">${esc(p.name)}</a></h2>${p.due ? `<span class="due ${cls(n)}">${fmt(parse(p.due))} · ${rel(n)}</span>` : ""}</div>
     ${p.description ? `<p class="muted" style="white-space:pre-wrap">${esc(p.description.slice(0, 160))}${p.description.length > 160 ? "…" : ""}</p>` : ""}
     ${assignedLine(p)}
-    ${tracked ? `<div class="bar"><i style="width:${progress(p)}%"></i></div>${cpRows(p)}` : ""}
+    ${tracked ? `<div class="bar"><i style="width:${progress(p)}%"></i></div>${useTasks ? (open.length ? `<ul class="list">${open.slice(0, 3).map((t) => `<li class="task"><strong>${esc(t.label)}</strong><div>${holderChip(t)} ${dueTag(t)}</div></li>`).join("")}</ul>${open.length > 3 ? `<p class="muted">+ ${open.length - 3} more open</p>` : ""}` : `<p class="muted">All checkpoints done 🎉</p>`) : cpRows(p)}` : ""}
     <div style="margin-top:8px"><a class="btn sm" href="#projects/${esc(p.id)}">Open</a> <span class="muted">${subs} sub-project${subs === 1 ? "" : "s"}</span></div></div>`;
 }
 
 function viewProjects(arg) {
   if (arg) return viewProject(decodeURIComponent(arg));
   const top = state.projects.filter((p) => !p.parent).sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
-  const mine = state.projects.filter((p) => (p.assignees || []).some((e) => key(e) === me()));
+  const mine = state.projects.filter(onMe);
   return `<div class="row"><h1>Projects</h1>${officerBtn("+ New project", "addProj")}</div>
-  <p class="muted">Open a project to see its description, who's on it, its sub-projects, links and notes. Sub-projects can go as deep as you like. A date on a top-level project adds automatic checkpoints; leave it blank for a folder like "General meetings".</p>
+  <p class="muted">Open a project to see who's on it, pick its checkpoints and who does each one, hand things off, and chat. Sub-projects can go as deep as you like.</p>
+  ${holdingCard()}
   ${mine.length ? `<div class="card" style="margin-bottom:16px"><h2>Assigned to you</h2><ul class="list">${mine.map((p) => `<li><a href="#projects/${esc(p.id)}"><strong>${esc(projName(p))}</strong></a>${p.due ? ` <span class="muted">${fmt(parse(p.due))}</span>` : ""}</li>`).join("")}</ul></div>` : ""}
   <div class="grid cols-2">${top.map(projCard).join("") || `<p class="empty">No projects yet.</p>`}</div>`;
 }
@@ -227,25 +333,31 @@ function viewProjects(arg) {
 function viewProject(id) {
   const p = state.projects.find((x) => x.id === id);
   if (!p) return `<p><a href="#projects">← Projects</a></p><p class="empty">Project not found.</p>`;
-  const x = `data-id="${esc(p.id)}"`, crumbs = ancestors(p).map((a) => `<a href="#projects/${esc(a.id)}">${esc(a.name)}</a> / `).join("");
+  const x = `data-id="${esc(p.id)}"`, px = `data-p="${esc(p.id)}"`, crumbs = ancestors(p).map((a) => `<a href="#projects/${esc(a.id)}">${esc(a.name)}</a> / `).join("");
   const subs = state.projects.filter((s) => s.parent === id).sort((a, b) => (b.due || "").localeCompare(a.due || "") || a.name.localeCompare(b.name));
   const notes = state.notes.filter((n) => n.project === id).sort((a, b) => b.date.localeCompare(a.date));
-  const links = projLinks(p), tracked = checkpoints(p).length > 0, n = p.due ? daysFrom(parse(p.due)) : null;
+  const links = projLinks(p), n = p.due ? daysFrom(parse(p.due)) : null, manage = canDates(p);
+  const useTasks = p.cp === "tasks", ts = tasksOf(id).sort((a, b) => (a.done - b.done) || byDate(a, b)), legacy = checkpoints(p).length > 0;
   const subRow = (s) => {
     const kids = state.projects.filter((q) => q.parent === s.id).length;
     return `<li><div class="row"><span><a href="#projects/${esc(s.id)}"><strong>${esc(s.name)}</strong></a> ${(s.assignees || []).map(personChip).join("")}</span><span class="muted">${s.due ? fmt(parse(s.due)) + " · " : ""}${kids ? kids + " sub · " : ""}${state.notes.filter((q) => q.project === s.id).length} notes · ${projLinks(s).length} links</span></div></li>`;
   };
+  const cpCard = useTasks
+    ? `<div class="card" style="grid-column:1/-1"><div class="row"><h2>Checkpoints</h2><span>${manage ? `<button class="btn pri sm" data-a="task-add" ${px}>+ Checkpoint</button> ` : ""}${manage && p.due && !ts.length ? `<button class="btn sm" data-a="task-starter" ${px}>Add a starter set</button>` : ""}</span></div>${ts.length ? `<div class="bar"><i style="width:${progress(p)}%"></i></div>${waitingLine(ts)}<ul class="list">${ts.map((t) => taskRow(t, { noProject: true, full: true })).join("")}</ul>` : `<p class="empty">No checkpoints yet. Add the steps this project needs, and who's doing each one.</p>`}</div>`
+    : legacy ? `<div class="card" style="grid-column:1/-1"><div class="row"><h2>Checkpoints</h2>${manage ? `<button class="btn sm" data-a="proj-convert" ${x}>Choose my own checkpoints</button>` : ""}</div><div class="bar"><i style="width:${progress(p)}%"></i></div>${cpRows(p)}<p class="muted">These were added automatically. "Choose my own checkpoints" turns them into ones you can edit, assign to people or teams, and hand off.</p></div>` : "";
+  const chat = state.officer ? (canChatProject(p) ? chatCard("project-" + id, "Project chat") : `<div class="card"><h2>Project chat</h2><p class="muted">Only people on this project and the President can see this chat.</p></div>`) : "";
   return `<p class="muted"><a href="#projects">Projects</a> / ${crumbs}${esc(p.name)}</p>
-  <div class="row"><h1>${esc(p.name)}</h1><span>${p.due ? `<span class="due ${tracked ? cls(n) : ""}">${fmt(parse(p.due))}${tracked ? " · " + rel(n) : ""}</span> ` : ""}${officerBtn("Edit", "proj-edit", x)}</span></div>
+  <div class="row"><h1>${esc(p.name)}</h1><span>${p.due ? `<span class="due ${cls(n)}">${fmt(parse(p.due))} · ${rel(n)}</span> ` : ""}${officerBtn("Edit", "proj-edit", x)}</span></div>
   ${p.description ? `<p style="white-space:pre-wrap">${esc(p.description)}</p>` : ""}
   ${assignedLine(p)}
   <div class="grid cols-2" style="margin-top:12px">
-   ${tracked ? `<div class="card"><h2>Checkpoints</h2><div class="bar"><i style="width:${progress(p)}%"></i></div>${cpRows(p)}</div>` : ""}
+   ${cpCard}
    <div class="card"><div class="row"><h2>Sub-projects</h2>${officerBtn("+ Sub-project", "proj-addsub", x)}</div>${subs.length ? `<ul class="list">${subs.map(subRow).join("")}</ul>` : `<p class="empty">None yet. For example, one for each general meeting or each part of an event.</p>`}</div>
    <div class="card"><div class="row"><h2>Links</h2>${officerBtn("+ Link", "proj-addlink", x)}</div>
     ${links.length ? `<ul class="list">${links.map((l) => `<li><div class="row"><a target="_blank" rel="noopener" href="${url(l.url)}">${esc(l.name)}</a>${state.officer ? `<button class="btn sm del" data-a="proj-rmlink" ${x} ${l.legacy ? `data-k="${l.legacy}"` : `data-i="${l.i}"`}>×</button>` : ""}</div></li>`).join("")}</ul>` : `<p class="empty">No links yet. Add the agenda, slides, a folder…</p>`}</div>
    <div class="card"><div class="row"><h2>Meeting notes</h2>${officerBtn("+ Notes", "proj-addnote", x)}</div>
     ${notes.length ? `<ul class="list">${notes.map(noteLi).join("")}</ul>` : `<p class="empty">No notes linked yet.</p>`}</div>
+   ${chat}
   </div>
   ${isSenior() ? `<p style="margin-top:16px"><button class="btn sm del" data-a="proj-del" ${x}>Delete this ${p.parent ? "sub-project" : "project"} and everything inside it</button></p>` : ""}`;
 }
@@ -254,8 +366,15 @@ async function projAction(a, b) {
   const p = state.projects.find((x) => x.id === b.dataset.id);
   if (!p) return;
   try {
-    if (a === "proj-addsub") openForm("New sub-project", projectFields({ owner: p.owner }), (v) => fb.addItem("projects", { ...v, parent: p.id, links: [], done: [] }));
+    if (a === "proj-addsub") openForm("New sub-project", projectFields({ owner: p.owner }), (v) => fb.addItem("projects", { ...v, parent: p.id, links: [], done: [], cp: "tasks" }));
     else if (a === "proj-edit") openForm("Edit project", projectFields(p, canDates(p)), (v) => fb.updateItem("projects", p.id, v));
+    else if (a === "proj-seen") markSeen(p.id);
+    else if (a === "proj-convert") {
+      const list = checkpoints(p), at = new Date().toISOString();
+      if (!confirm(`Turn this project's ${list.length} automatic checkpoints into ones you can edit, assign and hand off?`)) return;
+      for (const c of list) await fb.addItem("tasks", { projectId: p.id, label: c.label, date: isoDate(c.date), team: "", assignee: "", done: c.done, ...(c.done ? { doneAt: at, doneBy: me() } : {}), history: [{ by: me(), to: "", toTeam: "", at, note: "Added" }] });
+      await fb.updateItem("projects", p.id, { cp: "tasks" });
+    }
     else if (a === "proj-addlink") openForm("Add a link", [{ name: "name", label: "Label", required: true, ph: "Agenda doc" }, { name: "url", label: "URL", type: "url", required: true }], (v) => fb.updateItem("projects", p.id, { links: [...(p.links || []), v] }));
     else if (a === "proj-addnote") openForm("Add meeting notes", noteFields({ project: p.id }), saveNote());
     else if (a === "proj-rmlink") {
@@ -264,12 +383,46 @@ async function projAction(a, b) {
     } else if (a === "proj-del") {
       const kids = descendants(p.id);
       if (!confirm(`Delete "${p.name}"${kids.length ? ` and the ${kids.length} sub-project${kids.length === 1 ? "" : "s"} inside it` : ""}? Meeting-note links stay in the Notes tab.`)) return;
+      for (const k of [...kids, p]) { for (const t of tasksOf(k.id)) await fb.removeItem("tasks", t.id); }
       for (const k of kids) await fb.removeItem("projects", k.id);
       await fb.removeItem("projects", p.id);
       location.hash = p.parent ? "#projects/" + p.parent : "#projects";
     }
   } catch (err) { alert("Could not update: " + err.message); }
 }
+
+async function taskAction(a, b) {
+  const t = state.tasks.find((x) => x.id === b.dataset.id), p = projOf(b.dataset.p || t?.projectId), at = () => new Date().toISOString();
+  const entry = (to, toTeam, note) => ({ by: me(), to, toTeam, at: at(), note });
+  try {
+    if (a === "task-add") openForm("New checkpoint", taskFields(), async (v) => { await fb.addItem("tasks", { projectId: p.id, ...v, done: false, history: [entry(v.assignee, v.team, "Added")] }); await ensureOnProject(p, v.assignee); });
+    else if (a === "task-starter") {
+      const due = parse(p.due);
+      for (const m of C.milestones) await fb.addItem("tasks", { projectId: p.id, label: m.label, date: isoDate(addDays(due, -7 * m.weeks)), assignee: "", team: "", done: false, history: [entry("", "", "Added")] });
+    }
+    else if (a === "task-edit") openForm("Edit checkpoint", taskFields(t), async (v) => {
+      const moved = v.assignee !== (t.assignee || "") || v.team !== (t.team || "");
+      await fb.updateItem("tasks", t.id, { ...v, ...(moved ? { history: [...(t.history || []), entry(v.assignee, v.team, "Reassigned")] } : {}) });
+      await ensureOnProject(p, v.assignee);
+    });
+    else if (a === "task-hand") openForm("Hand off", [
+      { name: "assignee", label: "Hand it to", type: "select", value: "", options: [{ value: "", label: "(no one in particular)" }, ...peopleOpts()] },
+      { name: "team", label: "…or to a team", type: "select", value: "", options: [{ value: "", label: "(no team)" }, ...teamOpts()] },
+      { name: "note", label: "A note for them (optional)" },
+    ], async (v) => {
+      await fb.updateItem("tasks", t.id, { assignee: v.assignee, team: v.team, history: [...(t.history || []), entry(v.assignee, v.team, v.note)] });
+      await ensureOnProject(p, v.assignee);
+    });
+    else if (a === "task-take") {
+      await fb.updateItem("tasks", t.id, { assignee: me(), history: [...(t.history || []), entry(me(), t.team || "", "Took it")] });
+      await ensureOnProject(p, me());
+      if (!seenProjects().includes(p.id)) saveSeen([...seenProjects(), p.id]); // you took it, so you already know
+    }
+    else if (a === "task-tog") await fb.updateItem("tasks", t.id, t.done ? { done: false, doneAt: "", doneBy: "" } : { done: true, doneAt: at(), doneBy: me() });
+    else if (a === "task-del") { if (confirm("Delete this checkpoint?")) await fb.removeItem("tasks", t.id); }
+  } catch (err) { alert("Could not update: " + err.message); }
+}
+
 
 let noteFilter = { q: "", team: "", project: "" };
 function viewNotes() {
@@ -452,7 +605,7 @@ function viewPeople() {
   const names = new Map([...mems, ...offs].filter((d) => d.name).map((d) => [key(d.id), d.name])); // so an email-only record can borrow the person's name
   const pending = uniq(state.signups).filter((u) => !have.has(key(u.id))).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
   const members = mems.filter((m) => !offIds.has(key(m.id))).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-  const who = (d, n) => `<span><strong>${esc(n || d.name || d.id)}</strong><div class="muted">${esc(d.id)}</div></span>`;
+  const who = (d, n) => `<span style="display:flex;gap:10px;align-items:center">${av(n || d.name || d.id)}<span><strong>${esc(n || d.name || d.id)}</strong><div class="muted">${esc(d.id)}</div></span></span>`;
   const src = (o) => o.source === "slack" ? ' <span class="chip" style="--c:#10204a">via Slack</span>' : o.source === "hub" ? ' <span class="chip" style="--c:#2f6b4f">added here</span>' : ' <span class="chip" style="--c:#555">set in Firebase</span>';
   const sel = (o, f, opts, v, dis) => `<select data-off="${esc(o.id)}" data-f="${f}" ${dis ? "disabled" : ""} aria-label="${f}" style="width:auto;padding:4px 8px;font-size:.85rem">${opts.map((x) => `<option value="${esc(x.value)}" ${x.value === v ? "selected" : ""}>${esc(x.label)}</option>`).join("")}</select>`;
   const lv = (o) => (o.level === "junior" ? "junior" : "senior");
@@ -634,21 +787,22 @@ document.addEventListener("submit", async (e) => {
   try { await fb.setItem("smsConsent", me(), data); state.sms = { id: me(), ...data }; refreshSms(); } catch (err) { alert("Could not save: " + err.message); }
 });
 
-// ---------- Start here (officers can edit the text; Slack channel topics fill in "which channel does what") ----------
+// ---------- Start here (officers can edit the text) ----------
 const DEFAULT_START = `## Welcome to {org}
 This is the officer hub. Plans, decisions and links live here so nothing gets lost in chat.
 
 ## The tools and what each is for
-- Slack: day-to-day chat. Anything that has to be found later goes in the hub.
-- This hub: projects and assignments, meeting notes, requests and forms, announcements, links.
+- This hub: projects and who's doing what, team and project chats, meeting notes, requests and forms, announcements, links.
 - Google Drive: our shared files (Drive tab).
 - Google Calendar: meetings and deadlines (Calendar tab).
 - Google Forms: media requests, event proposals and reimbursements (Requests tab).
 
 ## Where to put things
-- A new event or task: make a project (Projects tab), add sub-projects for its parts, and assign teams and people.
+- A new event or task: make a project (Operations > Projects), choose its checkpoints, and say who does each one.
+- Stuck waiting on someone? Open the project and hand the checkpoint off. Everyone can see who has it.
+- Talking about a team or project: use its chat. Chatting with one person: Communications > Messages.
 - Meeting notes: write them in a Google Doc, then add the link under Meeting notes.
-- Something everyone should see: post an announcement on Home. It can post to Slack too.
+- Something everyone should see: post an announcement on Home.
 
 ## Who to ask
 - Hub or website problems: [add a name]
@@ -660,50 +814,15 @@ const startBody = () => state.pages.find((p) => p.id === "start")?.body ?? DEFAU
 // Tiny formatter: "## " heading, "- " bullet, links. Everything is escaped first.
 const rich = (t) => esc(t).split("\n").map((l) => l.startsWith("## ") ? `<h3 style="margin-top:14px">${l.slice(3)}</h3>` : l.startsWith("- ") ? `<p style="margin:4px 0">• ${l.slice(2)}</p>` : l.trim() ? `<p>${l}</p>` : "").join("").replace(/(https?:\/\/[^\s<]+)/g, '<a target="_blank" rel="noopener" href="$1">$1</a>');
 function viewStart() {
-  const chans = state.officer ? (state.slack?.channels || []).filter((c) => c.topic) : [];
   return `<div class="row"><h1>Start here</h1>${officerBtn("Edit this page", "startEdit")}</div>
-  <div class="card">${rich(startBody())}</div>
-  ${state.officer ? `<div class="card" style="margin-top:16px"><h2>Slack channels and what they're for</h2>${state.slackErr ? `<p class="muted">${esc(state.slackErr)}</p>` : chans.length ? `<ul class="list">${chans.map(chanRow).join("")}</ul>` : `<p class="empty">${state.slack === null ? "Loading…" : "No channel descriptions yet. Add a topic or description to a Slack channel and it shows up here."}</p>`}</div>` : ""}`;
+  <div class="card">${rich(startBody())}</div>`;
 }
 
-// ---------- Slack channels (auto-updating) ----------
-let slackQ = "";
-async function loadSlack() {
-  if (fb.configured && !C.slack?.endpoint) { state.slack = { team: "", channels: [] }; return; }
-  state.slackLoading = true;
-  try {
-    if (!fb.configured) state.slack = { team: "T0", channels: [{ id: "C1", name: "media", topic: "Photo, video, graphics", members: 12 }, { id: "C2", name: "finance", topic: "Budget and reimbursements", members: 6 }, { id: "C3", name: "events-fall-showcase", topic: "Planning the showcase", members: 18 }, { id: "C4", name: "general", topic: "", members: 80 }, { id: "C5", name: "officers-planning", topic: "Private officer planning", members: 7, private: true }] };
-    else {
-      const r = await fetch(C.slack.endpoint, { headers: { Authorization: "Bearer " + (await fb.idToken()) } });
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Error " + r.status);
-      state.slack = await r.json();
-    }
-    state.slackErr = "";
-  } catch (e) { state.slack = { team: "", channels: [] }; state.slackErr = e.message; }
-  state.slackLoading = false; render();
-}
-// Sends a hub announcement to Slack through the Worker. The hub copy is already saved by the time this runs.
+// Sends an officer announcement to Slack through the Worker. The hub copy is already saved by the time this runs.
 async function postToSlack(a) {
   if (!fb.configured) return; // demo mode
   const r = await fetch(C.slack.endpoint.replace(/\/$/, "") + "/announce", { method: "POST", headers: { Authorization: "Bearer " + (await fb.idToken()), "Content-Type": "application/json" }, body: JSON.stringify({ title: a.title, body: a.body }) });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Error " + r.status);
-}
-const chanUrl = (c) => `https://slack.com/app_redirect?team=${encodeURIComponent(state.slack.team)}&channel=${encodeURIComponent(c.id)}`;
-const chanRow = (c) => `<li><div class="row"><span><a target="_blank" rel="noopener" href="${chanUrl(c)}"><strong>${c.private ? "🔒 " : "#"}${esc(c.name)}</strong></a> <span class="muted">${c.members} members</span>${c.topic ? `<div class="muted">${esc(c.topic)}</div>` : ""}</span></div></li>`;
-function teamChannels(t) {
-  if (!state.officer) return "";
-  const ch = (state.slack?.channels || []).filter((c) => c.name.includes(t.id) || c.name.includes(t.name.toLowerCase()));
-  if (!state.slack || (!ch.length && !state.slackErr)) return "";
-  return `<div class="card"><h2>Slack channels</h2><ul class="list">${ch.map(chanRow).join("")}</ul></div>`;
-}
-function viewSlack() {
-  if (!state.officer) return `<h1>Slack channels</h1><p class="empty">Channels are for officers only.</p>`;
-  const all = state.slack?.channels || [], q = slackQ.toLowerCase();
-  const list = all.filter((c) => !q || c.name.includes(q) || c.topic.toLowerCase().includes(q));
-  return `<h1>Slack channels</h1><p class="muted">Updates automatically when channels are created or archived. Shows public channels plus the private channels you're in. 🔒 marks a private channel.</p>
-  <div class="tools"><input id="sq" placeholder="Search channels…" value="${esc(slackQ)}"></div>
-  ${state.slackErr ? `<div class="banner">${esc(state.slackErr)}</div>` : ""}
-  <div class="card">${state.slack === null || state.slackLoading ? `<p class="empty">Loading…</p>` : list.length ? `<ul class="list">${list.map(chanRow).join("")}</ul>` : `<p class="empty">No channels found.</p>`}</div>`;
 }
 
 // ---------- direct messages ----------
@@ -712,9 +831,12 @@ const nameOf = (e) => state.users.find((u) => u.email === e)?.name || e;
 const getRead = (p) => { try { return Number(localStorage.getItem("read:" + p)) || 0; } catch { return 0; } };
 const setRead = (p) => { try { localStorage.setItem("read:" + p, String(Date.now())); } catch {} };
 const mt = (m) => ms(m.created) || Infinity;
+const stamp = (m) => (m.created && mt(m) !== Infinity ? new Date(mt(m)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "sending…");
+const ckey = (p) => key(p).replace(/\./g, "_"); // field names can't contain dots
+const clearedAt = (p) => state.userState.cleared?.[ckey(p)] || 0;
 function convos() {
   const g = {};
-  state.messages.forEach((m) => { const o = m.participants.find((p) => p !== me()); if (o) (g[o] = g[o] || []).push(m); });
+  state.messages.forEach((m) => { const o = m.participants.find((p) => p !== me()); if (o && mt(m) > clearedAt(o)) (g[o] = g[o] || []).push(m); }); // messages from before you deleted the conversation stay hidden
   Object.values(g).forEach((l) => l.sort((a, b) => mt(a) - mt(b)));
   return g;
 }
@@ -724,6 +846,14 @@ function unreadCount() {
   const [r, arg] = (location.hash.slice(1) || "home").split("/");
   return Object.entries(convos()).filter(([p, l]) => !(r === "messages" && arg && decodeURIComponent(arg) === p) && isUnread(p, l)).length;
 }
+// "Delete conversation" hides it for you only. The other person keeps their copy, and new messages show up again.
+async function clearConversation(peer) {
+  if (!confirm(`Delete this conversation for you? ${nameOf(peer)} keeps their copy, and any new messages will show up again.`)) return;
+  const k = ckey(peer), t = Date.now();
+  state.userState.cleared = { ...(state.userState.cleared || {}), [k]: t };
+  location.hash = "#messages"; render();
+  try { await fb.mergeItem("userState", me(), { cleared: { [k]: t } }); } catch (err) { alert("Couldn't save that: " + err.message); }
+}
 
 function viewMessages(arg) {
   const peer = arg ? decodeURIComponent(arg) : "", g = convos();
@@ -731,13 +861,39 @@ function viewMessages(arg) {
   if (peer) setRead(peer);
   const thread = g[peer] || [];
   const others = state.users.filter((u) => u.email !== me());
-  const stamp = (m) => (m.created && mt(m) !== Infinity ? new Date(mt(m)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "sending…");
   return `<h1>Messages</h1><div class="dm">
    <div class="card"><select id="dmnew"><option value="">+ New message…</option>${others.map((u) => `<option value="${esc(u.email)}">${esc(u.name)}</option>`).join("")}</select>
     <ul class="list">${list.map(([p, l]) => `<li><a class="${p === peer ? "on" : ""}" href="#messages/${encodeURIComponent(p)}" style="text-decoration:none"><strong>${esc(nameOf(p))}</strong>${p !== peer && isUnread(p, l) ? ' <span class="badge">new</span>' : ""}<div class="muted">${esc(l[l.length - 1].text.slice(0, 40))}</div></a></li>`).join("") || `<li class="empty">No conversations yet.</li>`}</ul>
-    <p class="muted">Only approved members and officers appear here.</p></div>
-   <div class="card">${peer ? `<h2>${esc(nameOf(peer))}</h2><div id="thread" class="thread">${thread.map((m) => `<div class="bubble ${m.from === me() ? "mine" : ""}">${esc(m.text)}<div class="muted">${stamp(m)}</div></div>`).join("") || `<p class="empty">Say hi 👋</p>`}</div>
+    <p class="muted">Officers only.</p></div>
+   <div class="card">${peer ? `<div class="row"><h2>${esc(nameOf(peer))}</h2>${g[peer] ? `<button class="btn sm del" data-a="dm-clear" data-peer="${esc(peer)}">Delete conversation</button>` : ""}</div><div id="thread" class="thread">${thread.map((m) => `<div class="bubble ${m.from === me() ? "mine" : ""}">${esc(m.text)}<div class="muted">${stamp(m)}</div></div>`).join("") || `<p class="empty">Say hi 👋</p>`}</div>
      <form id="dmform" data-peer="${esc(peer)}" class="row" style="flex-wrap:nowrap;margin-top:10px"><input id="dmtext" name="text" autocomplete="off" maxlength="2000" placeholder="Write a message…"><button class="btn pri">Send</button></form>` : `<p class="empty">Pick a conversation or start a new one.</p>`}</div></div>`;
+}
+
+// ---------- Team and project chats: only the people on the team or project, plus the President ----------
+const canChatTeam = (id) => isPresident() || (state.officer && !!id && myTeam() === id);
+const canChatProject = (p) => isPresident() || (state.officer && (onMe(p) || (!!myTeam() && (myTeam() === p.owner || (p.needsFrom || []).includes(myTeam())))));
+const chatFor = (r, arg) => {
+  if (!state.officer || !arg) return "";
+  const id = decodeURIComponent(arg);
+  if (r === "teams") return team(id) && canChatTeam(id) ? "team-" + id : "";
+  if (r === "projects") { const p = projOf(id); return p && canChatProject(p) ? "project-" + id : ""; }
+  return "";
+};
+// Listens to one chat at a time: the one on the page you're looking at.
+function syncChat(id) {
+  if (state.chat.id === id) return;
+  state.chat.unsub?.();
+  state.chat = { id, msgs: [], unsub: null };
+  if (id) state.chat.unsub = fb.watchChat(id, (msgs) => { if (state.chat.id === id) { state.chat.msgs = msgs; render(); } });
+}
+const av = (name) => `<span class="av">${esc(String(name || "?").trim().slice(0, 1).toUpperCase())}</span>`;
+function chatCard(id, heading) {
+  const msgs = state.chat.id === id ? state.chat.msgs : [];
+  return `<div class="card chat"><h2>${esc(heading)}</h2><div id="chatthread" class="thread">${msgs.map((m) => {
+    const mine = key(m.from) === me(), who = m.name || nameOf(m.from);
+    return `<div class="msg ${mine ? "mine" : ""}">${av(who)}<div class="bubble ${mine ? "mine" : ""}"><div class="who">${esc(who)}</div>${esc(m.text)}<div class="muted">${stamp(m)}${mine || isPresident() ? ` <button type="button" class="lnk" data-a="chat-del" data-chat="${esc(id)}" data-id="${esc(m.id)}">delete</button>` : ""}</div></div></div>`;
+  }).join("") || `<p class="empty">No messages yet. Say hi 👋</p>`}</div>
+  <form id="chatform" data-chat="${esc(id)}" class="row" style="flex-wrap:nowrap;margin-top:10px"><input id="chattext" name="text" autocomplete="off" maxlength="2000" placeholder="Write a message…"><button class="btn pri">Send</button></form></div>`;
 }
 
 // Officers can preview exactly what a member sees: while previewing, the page is drawn as if they weren't an officer.
@@ -750,20 +906,21 @@ function renderNow() {
   if (!state.user || state.pending) return;
   let [r, arg] = (location.hash.slice(1) || "home").split("/");
   if (!state.officer && !MEMBER_TABS.includes(r)) r = "home";
-  const views = { home: state.officer ? viewHome : viewMemberHome, teams: () => viewTeams(arg), projects: () => viewProjects(arg), notes: viewNotes, calendar: viewCalendar, requests: viewRequests, messages: () => viewMessages(arg), drive: viewDrive, people: viewPeople, settings: viewSettings, profile: viewProfile, slack: viewSlack, start: viewStart };
+  const views = { home: state.officer ? viewHome : viewMemberHome, teams: () => viewTeams(arg), projects: () => viewProjects(arg), notes: viewNotes, calendar: viewCalendar, requests: viewRequests, messages: () => viewMessages(arg), drive: viewDrive, people: viewPeople, settings: viewSettings, profile: viewProfile, start: viewStart };
   if (r === "drive" && drv.need && drive.connected()) { drv.need = false; loadDrive(false); }
-  if ((r === "slack" || r === "teams" || r === "start") && state.officer && state.slack === null && !state.slackLoading) loadSlack();
-  const keep = document.activeElement?.id, dmv = $("#dmtext")?.value;
+  syncChat(chatFor(r, arg));
+  if (r === "projects" && arg) markSeen(decodeURIComponent(arg)); // opening a project you were added to clears its alert
+  const keep = document.activeElement?.id, dmv = $("#dmtext")?.value, cmv = $("#chattext")?.value;
   $("#view").innerHTML = (views[r] || viewHome)();
-  const u = unreadCount();
   const navX = $("#nav").scrollLeft;
-  $("#nav").innerHTML = navHtml(r, u);
+  $("#nav").innerHTML = navHtml(r);
   $("#nav").scrollLeft = navX;
   if (openMenu) toggleMenu(openMenu, true); // a data refresh shouldn't close a menu you're using
   const onTab = $("#nav > a.on, #nav .grpbtn.on"); if (onTab && r !== renderNow.last) onTab.scrollIntoView({ inline: "center", block: "nearest" });
   renderNow.last = r;
   if (dmv && $("#dmtext")) $("#dmtext").value = dmv;
-  const th = $("#thread"); if (th) th.scrollTop = th.scrollHeight;
+  if (cmv && $("#chattext")) $("#chattext").value = cmv;
+  for (const tid of ["thread", "chatthread"]) { const th = $("#" + tid); if (th) th.scrollTop = th.scrollHeight; }
   if (keep && $("#" + keep)) { const el = $("#" + keep); el.focus?.(); if (el.setSelectionRange && el.type === "text") el.setSelectionRange(99, 99); }
   $("#who").innerHTML = `<span class="muted who-email">${esc(state.user.email)}</span><span class="chip" style="--c:#10204a;margin:0">${state.officer ? "officer" : state.preview ? "member view" : "member"}</span>${state.canPreview ? `<button class="btn sm" id="pv" title="${state.preview ? "Go back to the officer view" : "See exactly what a member sees"}">${state.preview ? "Officer view" : "Member view"}</button>` : ""}<button class="btn sm" id="out">Sign out</button>`;
   if ($("#pv")) $("#pv").onclick = () => { state.preview = !state.preview; location.hash = "#home"; render(); };
@@ -773,7 +930,14 @@ function renderNow() {
 // ---------- events ----------
 document.addEventListener("input", (e) => {
   if (e.target.id === "nq") { noteFilter.q = e.target.value; render(); }
-  if (e.target.id === "sq") { slackQ = e.target.value; render(); }
+});
+document.addEventListener("submit", async (e) => {
+  if (e.target.id !== "chatform") return;
+  e.preventDefault();
+  const text = e.target.elements.text.value.trim(), chatId = e.target.dataset.chat;
+  if (!text) return;
+  e.target.elements.text.value = "";
+  try { await fb.sendChat(chatId, { from: me(), name: myName(), text }); } catch (err) { alert("Could not send: " + err.message); }
 });
 document.addEventListener("submit", async (e) => {
   if (e.target.id !== "dmform") return;
@@ -804,6 +968,10 @@ document.addEventListener("click", async (e) => {
   if (a.startsWith("team-")) return teamAction(a, b);
   if (a.startsWith("sms-")) return smsAction(a, b);
   if (a.startsWith("proj-")) return projAction(a, b);
+  if (a.startsWith("task-")) return taskAction(a, b);
+  if (a === "home-tab") { state.homeTab = b.dataset.t; return render(); }
+  if (a === "dm-clear") return clearConversation(b.dataset.peer);
+  if (a === "chat-del") { try { await fb.removeChat(b.dataset.chat, b.dataset.id); } catch (err) { alert("Could not delete: " + err.message); } return; }
   if (a === "del" && confirm("Delete this item?")) { await fb.removeItem(b.dataset.c, b.dataset.id); if (b.dataset.c === "notes") await fb.removeItem("publicNotes", b.dataset.id).catch(() => {}); }
   if (a === "tog") {
     const p = state.projects.find((x) => x.id === b.dataset.id), i = Number(b.dataset.i), d = new Set(p.done || []);
@@ -813,12 +981,12 @@ document.addEventListener("click", async (e) => {
   if (a === "note-edit") { const n = state.notes.find((x) => x.id === b.dataset.id); if (n) openForm("Edit meeting notes", noteFields(n), saveNote(n.id)); }
   if (a === "addPubLink") openForm("Add a link for members", [{ name: "name", label: "Label", required: true, ph: "Join our Discord" }, { name: "url", label: "URL", type: "url", required: true }], (v) => fb.addItem("publicLinks", v));
   if (a === "addLink") openForm("Add a link", [{ name: "name", label: "Label", required: true, ph: "Trello board" }, { name: "url", label: "URL", type: "url", required: true }], (v) => fb.addItem("links", v));
-  if (a === "addAnn") openForm(b.dataset.aud === "members" ? "New member announcement" : "New officer announcement", [{ name: "title", label: "Title", required: true }, { name: "body", label: "Details", type: "textarea" }, { name: "pinned", label: "Pin to top", type: "check" }, ...(C.slack?.endpoint || !fb.configured ? [{ name: "slack", label: "Also post to Slack", type: "check", value: true }] : [])], async (v) => {
+  if (a === "addAnn") openForm(b.dataset.aud === "members" ? "New member announcement" : "New officer announcement", [{ name: "title", label: "Title", required: true }, { name: "body", label: "Details", type: "textarea" }, { name: "pinned", label: "Pin to top", type: "check" }, ...(b.dataset.aud !== "members" && (C.slack?.endpoint || !fb.configured) ? [{ name: "slack", label: "Also post to Slack", type: "check", value: true }] : [])], async (v) => {
     const { slack, ...ann } = v;
     await fb.addItem("announcements", { ...ann, audience: b.dataset.aud === "members" ? "members" : "officers" });
     if (slack) await postToSlack(ann).catch((err) => alert("Saved in the hub, but it couldn't be posted to Slack: " + err.message));
   });
-  if (a === "addProj") openForm("New project", projectFields(), (v) => fb.addItem("projects", { ...v, links: [], done: [] }));
+  if (a === "addProj") openForm("New project", projectFields(), (v) => fb.addItem("projects", { ...v, links: [], done: [], cp: "tasks" }));
   if (a === "addNote") openForm("Add meeting notes", noteFields(), saveNote());
 });
 window.addEventListener("hashchange", () => { openMenu = ""; render(); window.scrollTo(0, 0); });
@@ -833,7 +1001,7 @@ window.addEventListener("watch-error", (e) => {
 });
 
 // ---------- Settings: what used to live in config.js, now editable by officers in the hub ----------
-const applyAll = () => { applySettings(C, state.pubDoc, state.setDoc); $("#brand").textContent = C.orgName; document.title = pageTitle(); };
+const applyAll = () => { applySettings(C, state.pubDoc, state.setDoc); setBrand(); };
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "team";
 const driveId = (s) => (String(s).match(/folders\/([\w-]+)/) || [, String(s).trim()])[1]; // accepts the folder's web address or just its ID
 const parseMs = (t) => t.split("\n").map((l) => l.match(/^\s*(\d+)\s*\|\s*(.+?)\s*$/)).filter(Boolean).map((m) => ({ weeks: Number(m[1]), label: m[2] })).sort((a, b) => b.weeks - a.weeks);
@@ -844,7 +1012,7 @@ async function saveSettings(patch) {
   await fb.setItem("public", "site", pub);
   await fb.setItem("settings", "site", set);
   state.pubDoc = pub; state.setDoc = set;
-  $("#brand").textContent = C.orgName; document.title = pageTitle();
+  setBrand();
   render();
 }
 const teamFields = (t = {}) => [
@@ -872,8 +1040,8 @@ function viewSettings() {
    <div class="card"><div class="row"><h2>Request forms</h2>${btn("+ Add form", "set-form-add")}</div>
     ${C.forms.length ? `<ul class="list">${C.forms.map((f, i) => `<li><div class="row"><span><strong>${esc(f.name)}</strong><div class="muted">${esc(f.desc || "")}</div></span><span>${btn("Edit", "set-form-edit", `data-i="${i}"`)} <button class="btn sm del" data-a="set-form-del" data-i="${i}">Delete</button></span></div></li>`).join("")}</ul>` : `<p class="empty">No forms yet.</p>`}</div>
    <div class="card"><div class="row"><h2>Text-alert wording</h2>${btn("Edit", "set-sms")}</div><p class="muted" style="white-space:pre-wrap">${esc(C.sms?.disclosure || "")}</p></div>
-   <div class="card"><div class="row"><h2>Slack connection</h2>${btn("Edit", "set-slack")}</div>${kv("Worker address", C.slack?.endpoint)}<p class="muted">Leave it blank to hide the Channels tab.</p></div>
-   <div class="card"><div class="row"><h2>Project checkpoints</h2>${btn("Edit", "set-ms")}</div>${C.milestones.map((m) => kv(m.weeks + " wk before", m.label)).join("")}</div>
+   <div class="card"><div class="row"><h2>Slack connection</h2>${btn("Edit", "set-slack")}</div>${kv("Worker address", C.slack?.endpoint)}<p class="muted">Used to approve officers from Slack and to post officer announcements there. Leave it blank to turn both off.</p></div>
+   <div class="card"><div class="row"><h2>Starter checkpoints</h2>${btn("Edit", "set-ms")}</div><p class="muted">Each project picks its own checkpoints. This set is what "Add a starter set" adds, with dates counted back from the project's due date.</p>${C.milestones.map((m) => kv(m.weeks + " wk before", m.label)).join("")}</div>
    <div class="card"><div class="row"><h2>Officer roles</h2>${btn("Edit", "set-titles")}</div><p class="muted">Organization roles in the Role dropdown: ${titles().map(esc).join(" · ")}. Every team is added to that dropdown automatically. Keep <strong>President</strong>, it is what gives the president their powers.</p></div>
    <div class="card"><h2>Start over</h2><p class="muted">Delete everything saved on this page and go back to the defaults in <code>config.js</code>.</p><button class="btn sm del" data-a="set-reset">Reset to defaults</button></div>
   </div>`;
@@ -895,13 +1063,13 @@ async function settingsAction(a, b) {
       { name: "driveRootId", label: "Drive folder (paste its web address or its ID)", value: C.driveRootId },
     ], (v) => saveSettings({ calendarId: v.calendarId, calendarTimezone: v.calendarTimezone || "America/Chicago", driveRootId: driveId(v.driveRootId) }));
     else if (a === "set-sms") openForm("Text-alert wording", [{ name: "disclosure", label: "Exactly what people agree to. {org} becomes your organization's name. Each person's agreement saves the wording they saw.", type: "textarea", rows: 6, required: true, value: C.sms?.disclosure }], (v) => saveSettings({ sms: { ...C.sms, disclosure: v.disclosure } }));
-    else if (a === "set-slack") openForm("Slack connection", [{ name: "endpoint", label: "Cloudflare Worker address (https://…workers.dev). Blank hides the Channels tab.", type: "url", value: C.slack?.endpoint }], (v) => saveSettings({ slack: { ...C.slack, endpoint: v.endpoint } }));
+    else if (a === "set-slack") openForm("Slack connection", [{ name: "endpoint", label: "Cloudflare Worker address (https://…workers.dev). Blank turns off Slack sign-in approval and announcement posting.", type: "url", value: C.slack?.endpoint }], (v) => saveSettings({ slack: { ...C.slack, endpoint: v.endpoint } }));
     else if (a === "set-titles") openForm("Officer roles", [{ name: "t", label: "One organization-level role per line, for example Treasurer. Keep President. Teams are added to the dropdown on their own.", type: "textarea", rows: 8, value: titles().join("\n") }], (v) => {
       const t = v.t.split("\n").map((x) => x.trim().slice(0, 40)).filter(Boolean);
       if (!t.length) throw new Error("Add at least one role.");
       return saveSettings({ officerTitles: t });
     });
-    else if (a === "set-ms") openForm("Project checkpoints", [{ name: "ms", label: "One per line: weeks before the due date | what to do. Changing these can shift which checkpoints show as done on existing projects.", type: "textarea", rows: 7, value: C.milestones.map((m) => `${m.weeks} | ${m.label}`).join("\n") }], (v) => {
+    else if (a === "set-ms") openForm("Starter checkpoints", [{ name: "ms", label: "One per line: weeks before the due date | what to do.", type: "textarea", rows: 7, value: C.milestones.map((m) => `${m.weeks} | ${m.label}`).join("\n") }], (v) => {
       const ms = parseMs(v.ms);
       if (!ms.length) throw new Error("Use lines like: 6 | Kickoff and budget plan");
       return saveSettings({ milestones: ms });
@@ -965,9 +1133,10 @@ fb.onAuth(async (user) => {
   state.canPreview = state.officer;
   try { state.setDoc = await fb.getItem("settings", "site"); applyAll(); } catch {} // calendar, Drive, forms, team links, checkpoints
   if (state.officer) {
+    try { state.userState = (await fb.getItem("userState", user.email.toLowerCase())) || {}; } catch { state.userState = {}; }
     fb.watchDMs(user.email.toLowerCase(), (d) => { state.messages = d; render(); });
     const seen = new Set(), trySync = () => { if (seen.has("notes") && seen.has("publicNotes") && !state.mirrored) { state.mirrored = true; syncMirrors().catch((e) => console.error("notes sync", e)); } };
-    for (const c of ["announcements", "projects", "notes", "links", "publicLinks", "publicNotes", "pages"]) fb.watch(c, (d) => { state[c] = d; seen.add(c); render(); trySync(); });
+    for (const c of ["announcements", "projects", "notes", "links", "publicLinks", "publicNotes", "pages", "tasks"]) fb.watch(c, (d) => { state[c] = d; seen.add(c); if (c === "projects") initSeen(); render(); trySync(); });
     fb.watch("members", (d) => { state.members = d; rebuildDir(); render(); });
     fb.watch("officers", (d) => { state.officers = d; rebuildDir(); render(); });
     fb.watch("users", (d) => { state.signups = d; render(); });

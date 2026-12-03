@@ -35,6 +35,7 @@ const mem = {
     { id: "p3", name: "General meetings", owner: "events", needsFrom: [], due: "", description: "Every general meeting gets its own sub-project with the agenda, slides and notes.", assignees: ["jane@utexas.edu"], links: [{ name: "Agenda template", url: "#" }], done: [] },
     { id: "p4", name: "General meeting: Nov 4", owner: "events", parent: "p3", needsFrom: [], due: iso(-5), links: [{ name: "Slides", url: "#" }], done: [] },
     { id: "p5", name: "General meeting: Nov 18", owner: "events", parent: "p3", needsFrom: [], due: iso(9), links: [], done: [] },
+    { id: "p7", name: "Spring Gala", owner: "events", needsFrom: ["media", "finance"], assignees: ["demo@example.com", "casey@example.com"], due: iso(40), description: "Our big spring event.", cp: "tasks", links: [], done: [] },
     { id: "p6", name: "Venue and food", owner: "events", parent: "p4", needsFrom: ["finance"], assignees: ["demo@example.com"], description: "Book the room and order food for 60 people.", due: "", links: [], done: [] },
   ],
   users: [ // sign-up requests (the name is the person's nickname)
@@ -58,6 +59,15 @@ const mem = {
     { id: "stranger@example.com", email: "stranger@example.com", name: "Not approved (demo)", phone: "+15125550000", consent: true, disclosure: "demo", consentedAt: new Date().toISOString() },
   ],
   officers: demoOfficers,
+  tasks: [
+    { id: "t1", projectId: "p7", label: "Book the venue", date: iso(3), team: "", assignee: "demo@example.com", done: false, history: [{ by: "casey@example.com", to: "demo@example.com", toTeam: "", at: new Date().toISOString(), note: "Added" }] },
+    { id: "t2", projectId: "p7", label: "Design the poster", date: iso(5), team: "media", assignee: "", done: false, history: [{ by: "demo@example.com", to: "", toTeam: "media", at: new Date().toISOString(), note: "Added" }] },
+    { id: "t3", projectId: "p7", label: "Approve the budget", date: iso(-2), team: "finance", assignee: "", done: false, history: [{ by: "demo@example.com", to: "", toTeam: "finance", at: new Date().toISOString(), note: "Added" }] },
+    { id: "t4", projectId: "p7", label: "Order the food", date: iso(9), team: "", assignee: "casey@example.com", done: false, history: [{ by: "demo@example.com", to: "casey@example.com", toTeam: "", at: new Date().toISOString(), note: "Added" }] },
+    { id: "t5", projectId: "p7", label: "Pick a date", date: iso(-6), team: "", assignee: "demo@example.com", done: true, doneAt: new Date().toISOString(), doneBy: "demo@example.com", history: [] },
+  ],
+  userState: [],
+  chats: {},
   teamPerms: q.get("perm") ? [{ id: q.get("team") || "events", editProjects: q.get("perm").includes("dates"), manageTeam: q.get("perm").includes("roster") }] : [],
   blockedOfficers: [],
   messages: [
@@ -107,6 +117,32 @@ export async function setItem(c, id, data) {
   mem[c] = mem[c].filter((i) => i.id !== id);
   mem[c].push({ id, ...data, created: Date.now() });
   emit(c);
+}
+// Writes only the fields given and keeps the rest (and merges inside maps), creating the document if needed.
+export async function mergeItem(c, id, data) {
+  if (configured) return F.setDoc(F.doc(db, c, id), data, { merge: true });
+  const cur = mem[c].find((i) => i.id === id);
+  if (!cur) mem[c].push({ id, ...data });
+  else for (const [k, v] of Object.entries(data)) cur[k] = v && typeof v === "object" && !Array.isArray(v) ? { ...cur[k], ...v } : v;
+  emit(c);
+}
+// ---- team and project chats: messages live under chats/<chat id>/msgs, newest 100 ----
+export function watchChat(chatId, cb) {
+  if (configured) return F.onSnapshot(F.query(F.collection(db, "chats", chatId, "msgs"), F.orderBy("created", "desc"), F.limit(100)), (s) => cb(s.docs.map((d) => ({ id: d.id, ...d.data() })).reverse()), (e) => fail("chat", e));
+  const k = "chat:" + chatId, f = (l) => cb([...l]);
+  (subs[k] = subs[k] || []).push(f);
+  f(mem.chats[chatId] || []);
+  return () => { subs[k] = (subs[k] || []).filter((x) => x !== f); };
+}
+export async function sendChat(chatId, data) {
+  if (configured) return F.addDoc(F.collection(db, "chats", chatId, "msgs"), { ...data, created: F.serverTimestamp() });
+  (mem.chats[chatId] = mem.chats[chatId] || []).push({ id: "m" + Math.random(), ...data, created: Date.now() });
+  (subs["chat:" + chatId] || []).forEach((f) => f(mem.chats[chatId]));
+}
+export async function removeChat(chatId, id) {
+  if (configured) return F.deleteDoc(F.doc(db, "chats", chatId, "msgs", id));
+  mem.chats[chatId] = (mem.chats[chatId] || []).filter((m) => m.id !== id);
+  (subs["chat:" + chatId] || []).forEach((f) => f(mem.chats[chatId]));
 }
 export async function removeItem(c, id) {
   if (configured) return F.deleteDoc(F.doc(db, c, id));
