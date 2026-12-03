@@ -293,20 +293,6 @@ function waitingLine(ts) {
   }
   return `<p class="muted" style="margin:6px 0">Waiting on: ${[...g].map(([k, v]) => `<strong>${esc(k)}</strong> (${v.n}${v.late ? `, <span class="due late">${v.late} overdue</span>` : ""})`).join(" · ")}</p>`;
 }
-// Everyone's dashboard: every open checkpoint, grouped by who has it right now.
-function holdingCard() {
-  const open = state.tasks.filter((t) => !t.done);
-  if (!open.length) return "";
-  const groups = new Map();
-  for (const t of open) { const k = t.assignee ? "p:" + key(t.assignee) : t.team ? "t:" + t.team : "u:"; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
-  const label = (k) => (k[0] === "p" ? nameOf(k.slice(2)) : k[0] === "t" ? (team(k.slice(2))?.name || k.slice(2)) + " team (nobody has picked these up)" : "Unassigned");
-  const late = (l) => l.filter((t) => t.date && taskDue(t) < 0).length;
-  const rows = [...groups].sort((a, b) => late(b[1]) - late(a[1]) || b[1].length - a[1].length).map(([k, l]) => {
-    const s = [...l].sort(byDate);
-    return `<li><div class="row"><strong>${esc(label(k))}</strong><span class="muted">${l.length} open${late(l) ? ` · <span class="due late">${late(l)} overdue</span>` : ""}</span></div><div class="muted" style="font-size:.85rem">${s.slice(0, 3).map((t) => `${esc(t.label)} <a href="#projects/${esc(t.projectId)}">(${esc(projOf(t.projectId)?.name || "project")}${t.date ? ", " + fmt(parse(t.date)) : ""})</a>`).join(" · ")}${l.length > 3 ? ` · +${l.length - 3} more` : ""}</div></li>`;
-  });
-  return `<div class="card" style="margin-bottom:16px"><h2>Who's holding what</h2><p class="muted">Every open checkpoint and who has it right now. Open a project to hand one off.</p><ul class="list">${rows.join("")}</ul></div>`;
-}
 const ensureOnProject = async (p, email) => { if (email && !(p.assignees || []).some((e) => key(e) === key(email))) await fb.updateItem("projects", p.id, { assignees: [...(p.assignees || []), key(email)] }); };
 
 function projCard(p) {
@@ -325,7 +311,6 @@ function viewProjects(arg) {
   const mine = state.projects.filter(onMe);
   return `<div class="row"><h1>Projects</h1>${officerBtn("+ New project", "addProj")}</div>
   <p class="muted">Open a project to see who's on it, pick its checkpoints and who does each one, hand things off, and chat. Sub-projects can go as deep as you like.</p>
-  ${holdingCard()}
   ${mine.length ? `<div class="card" style="margin-bottom:16px"><h2>Assigned to you</h2><ul class="list">${mine.map((p) => `<li><a href="#projects/${esc(p.id)}"><strong>${esc(projName(p))}</strong></a>${p.due ? ` <span class="muted">${fmt(parse(p.due))}</span>` : ""}</li>`).join("")}</ul></div>` : ""}
   <div class="grid cols-2">${top.map(projCard).join("") || `<p class="empty">No projects yet.</p>`}</div>`;
 }
