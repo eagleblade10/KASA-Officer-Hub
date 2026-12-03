@@ -161,3 +161,18 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--navy2);outline-o
 .lnk{background:none;border:0;color:inherit;opacity:.65;font:inherit;font-size:.75rem;text-decoration:underline;cursor:pointer;padding:0}
 .lnk:hover{opacity:1}
 @media(max-width:640px){h1{font-size:1.45rem}.card{padding:14px;border-radius:16px}.hero{padding:40px 16px 32px}}
+
+/* ===== calmer pages: less text up front, more room around things ===== */
+.tip{display:inline-block;margin:0 0 6px;vertical-align:middle}
+.tip>summary{list-style:none;cursor:pointer;display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--mint);color:var(--accent);font-family:inherit;font-weight:700;font-size:.78rem;line-height:1;font-style:italic}
+.tip>summary::-webkit-details-marker{display:none}
+.tip[open]{display:block}
+.tip[open]>p{margin:8px 0 4px;padding:10px 12px;background:#f6f8fd;border-radius:10px;max-width:60ch}
+.more>summary{cursor:pointer;color:var(--accent);font-size:.85rem;margin-top:4px}
+p.muted,.muted{line-height:1.45}
+main p.muted{max-width:62ch}
+main>h1+p,main>.row+p{margin-top:4px}
+.grid{gap:20px}
+.list li{padding:10px 0}
+.card h2{margin-bottom:10px}
+.card p{margin:6px 0}
