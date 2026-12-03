@@ -69,6 +69,7 @@ const mem = {
   userState: [],
   chats: {},
   groups: [],
+  mentions: [],
   directory: [
     { id: "demo@example.com", name: "Demo Officer" },
     { id: "jane@utexas.edu", name: "Jane (demo)" },
@@ -168,6 +169,24 @@ export async function deleteChat(chatId) {
 export async function deleteGroup(gid) {
   await deleteChat("group-" + gid);
   await removeItem("groups", gid);
+}
+// Mentions: when someone is @mentioned in a chat, a small pointer goes into their own inbox (mentions/<email>/items).
+export function watchMentions(email, cb) {
+  if (configured) return F.onSnapshot(F.collection(db, "mentions", email, "items"), (s) => cb(s.docs.map((d) => ({ id: d.id, ...d.data() }))), (e) => fail("mentions", e));
+  const f = (l) => cb(l.filter((m) => m.to === email));
+  (subs.mentions = subs.mentions || []).push(f);
+  f([...mem.mentions]);
+  return () => { subs.mentions = (subs.mentions || []).filter((x) => x !== f); };
+}
+export async function sendMention(to, data) {
+  if (configured) return F.addDoc(F.collection(db, "mentions", to, "items"), { ...data, created: F.serverTimestamp() });
+  mem.mentions.push({ id: "x" + Math.random(), to, ...data, created: Date.now() });
+  emit("mentions");
+}
+export async function removeMention(email, id) {
+  if (configured) return F.deleteDoc(F.doc(db, "mentions", email, "items", id));
+  mem.mentions = mem.mentions.filter((m) => m.id !== id);
+  emit("mentions");
 }
 export async function removeChat(chatId, id) {
   if (configured) return F.deleteDoc(F.doc(db, ...msgPath(chatId), id));

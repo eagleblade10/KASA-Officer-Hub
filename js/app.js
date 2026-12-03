@@ -6,7 +6,7 @@ import { applySettings } from "./settings.js";
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const url = (u) => (/^https?:\/\//i.test(u || "") ? esc(u) : "#");
-const state = { user: null, officer: false, announcements: [], projects: [], notes: [], users: [], messages: [], members: [], officers: [], signups: [], pending: false, sms: null, nick: "", smsList: [], links: [], publicLinks: [], publicNotes: [], pages: [], pubDoc: null, setDoc: null, teamPerms: {}, blocked: [], mirrored: false, preview: false, canPreview: false, tasks: [], allTasks: [], allProjects: [], archive: [], dir: [], groupLast: {}, groups: [], userState: {}, homeTab: "mine", chat: { id: "", msgs: [], unsub: null } };
+const state = { user: null, officer: false, announcements: [], projects: [], notes: [], users: [], messages: [], members: [], officers: [], signups: [], pending: false, sms: null, nick: "", smsList: [], links: [], publicLinks: [], publicNotes: [], pages: [], pubDoc: null, setDoc: null, teamPerms: {}, blocked: [], mirrored: false, preview: false, canPreview: false, mentions: [], tasks: [], allTasks: [], allProjects: [], archive: [], dir: [], groupLast: {}, groups: [], userState: {}, homeTab: "mine", chat: { id: "", msgs: [], unsub: null } };
 const team = (id) => C.teams.find((t) => t.id === id);
 const chip = (id) => { const t = team(id); return t ? `<span class="chip" style="--c:${esc(t.color)}">${esc(t.name)}</span>` : id === "all" ? `<span class="chip">All org</span>` : ""; };
 
@@ -46,16 +46,41 @@ function openForm(title, fields, onSubmit) {
   f.innerHTML = `<h2>${esc(title)}</h2>` + fields.map((x) => {
     if (x.type === "select") return `<label>${esc(x.label)}<select name="${x.name}">${x.options.map((o) => `<option value="${esc(o.value)}" ${o.value === x.value ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></label>`;
     if (x.type === "checks") return `<label>${esc(x.label)}</label><div class="checks"${x.scroll ? ' style="max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px"' : ""}>${x.options.map((o) => `<label class="inline"><input type="checkbox" name="${x.name}" value="${esc(o.value)}" ${(x.value || []).includes(o.value) ? "checked" : ""}>${esc(o.label)}</label>`).join("")}</div>`;
+    if (x.type === "people") return `<label>${esc(x.label)}</label><div class="pp" data-pp="${x.name}"><div class="ppchips"></div><input class="ppq" placeholder="Search by nickname, or type an email and press Enter" autocomplete="off"><div class="ppsug"></div></div>`;
     if (x.type === "check") return `<label class="inline"><input type="checkbox" name="${x.name}" ${x.value ? "checked" : ""}>${esc(x.label)}</label>`;
     if (x.type === "textarea") return `<label>${esc(x.label)}<textarea name="${x.name}" rows="${x.rows || 3}">${esc(x.value || "")}</textarea></label>`;
     return `<label>${esc(x.label)}<input name="${x.name}" type="${x.type || "text"}" ${x.required ? "required" : ""} placeholder="${esc(x.ph || "")}" value="${esc(x.value || "")}"></label>`;
   }).join("") + `<div class="row" style="margin-top:16px"><button type="button" class="btn" id="cancel">Cancel</button><button class="btn pri">Save</button></div>`;
   $("#cancel").onclick = () => $("#dlg").close();
+  const picks = {}; // people pickers: name -> Set of emails
+  for (const x of fields.filter((y) => y.type === "people")) {
+    const box = f.querySelector(`[data-pp="${x.name}"]`), chips = box.querySelector(".ppchips"), q = box.querySelector(".ppq"), sug = box.querySelector(".ppsug");
+    const set = (picks[x.name] = new Set(x.value || [])), label = (e) => x.options.find((o) => o.value === e)?.label || e;
+    const draw = () => { chips.innerHTML = [...set].map((e) => `<span class="chip" style="--c:#10204a">${esc(label(e))} <button type="button" class="lnk" data-rm="${esc(e)}" title="Remove">×</button></span>`).join("") || `<span class="muted">Nobody added yet</span>`; };
+    const add = (e) => { set.add(e); q.value = ""; sug.innerHTML = ""; draw(); q.focus(); };
+    const matches = () => {
+      const t = q.value.trim().toLowerCase();
+      return t ? x.options.filter((o) => !set.has(o.value) && (o.label.toLowerCase().includes(t) || (t.includes("@") && o.value.includes(t)))).slice(0, 8) : [];
+    };
+    q.oninput = () => { sug.innerHTML = matches().map((o) => `<button type="button" class="btn sm" data-add="${esc(o.value)}">${esc(o.label)}</button>`).join(""); };
+    q.onkeydown = (ev) => {
+      if (ev.key !== "Enter") return;
+      ev.preventDefault();
+      const t = q.value.trim().toLowerCase(), m = matches();
+      if (m.length === 1 || (m.length && m[0].label.toLowerCase() === t)) add(m[0].value);
+      else if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(t)) add(t);
+      else if (m.length) alert("More than one match. Click the person you mean.");
+      else if (t) alert("No one called that. Type their email and press Enter.");
+    };
+    box.onclick = (ev) => { const a = ev.target.closest("[data-add]"), r = ev.target.closest("[data-rm]"); if (a) add(a.dataset.add); if (r) { set.delete(r.dataset.rm); draw(); } };
+    draw();
+  }
   f.onsubmit = async (e) => {
     e.preventDefault();
     const out = {};
     for (const x of fields) {
-      if (x.type === "checks") out[x.name] = [...f.querySelectorAll(`[name=${x.name}]:checked`)].map((i) => i.value);
+      if (x.type === "people") out[x.name] = [...picks[x.name]];
+      else if (x.type === "checks") out[x.name] = [...f.querySelectorAll(`[name=${x.name}]:checked`)].map((i) => i.value);
       else if (x.type === "check") out[x.name] = f.elements[x.name].checked;
       else out[x.name] = (f.elements[x.name].value || "").trim();
     }
@@ -69,7 +94,7 @@ const teamOpts = (all) => [...(all ? [{ value: "all", label: "All org" }] : []),
 const MEMBER_TABS = ["home", "messages", "calendar", "profile"]; // everything a plain member can open
 // ---------- Top bar: Start here, Home, then Operations / Communications / Settings menus ----------
 const NAV_LABEL = { start: "Start here", home: "Home", teams: "Teams", projects: "Projects", archive: "Project archive", notes: "Meeting notes", drive: "Drive", requests: "Requests", calendar: "Calendar", messages: "Messages", people: "People", profile: "Profile", settings: "Hub settings" };
-const NAV_GROUPS = [["Operations", ["teams", "projects", "archive", "notes", "drive", "requests", "calendar"]], ["Communications", ["messages", "people"]], ["Settings", ["profile", "settings"]]];
+const NAV_GROUPS = [["Operations", ["teams", "projects", "notes", "drive", "requests", "calendar"]], ["Communications", ["messages", "people"]], ["Settings", ["profile", "settings"]]];
 const navVisible = (k) => (k === "people" || k === "settings" ? isSenior() : true);
 let openMenu = "";
 
@@ -83,7 +108,49 @@ const pendingList = () => { const have = new Set([...state.officers, ...state.me
 function badges() {
   if (!state.officer) return { messages: unreadCount() };
   const mine = mineTasks().length + newOnPlate().length;
-  return { home: mine, projects: mine, teams: teamAskTasks().length, messages: unreadCount(), people: isSenior() ? pendingList().length : 0 };
+  return { home: mine + mentionChats().length, projects: mine + mentionsIn("project-"), teams: teamAskTasks().length + mentionsIn("team-"), messages: unreadCount(), people: isSenior() ? pendingList().length : 0 };
+}
+// ---------- @mentions: a bubble on whatever conversation you were mentioned in, cleared when you open it ----------
+const mentionOk = (c) => (c.startsWith("group-") ? !!groupOf(c.slice(6)) : c.startsWith("team-") ? !!team(c.slice(5)) : c.startsWith("project-") ? !!projOf(c.slice(8)) : false);
+const mentionChats = () => [...new Set(state.mentions.map((m) => m.chat).filter(mentionOk))];
+const mentionsIn = (prefix) => mentionChats().filter((c) => c.startsWith(prefix)).length;
+const mentioned = (chatId) => mentionChats().includes(chatId);
+const mentionLink = (c) => (c.startsWith("group-") ? "#messages/" + encodeURIComponent("group:" + c.slice(6)) : c.startsWith("team-") ? "#teams/" + c.slice(5) : "#projects/" + c.slice(8));
+const atBadge = (chatId) => (mentioned(chatId) ? ' <span class="badge" title="You were mentioned">@</span>' : "");
+function mentionsCard() {
+  const l = state.mentions.filter((m) => mentionOk(m.chat)).sort((a, b) => ms(b.created) - ms(a.created)).slice(0, 5);
+  return l.length ? `<div class="card" style="margin-top:12px"><h2>@ Mentions</h2><ul class="list">${l.map((m) => `<li><a href="${mentionLink(m.chat)}"><strong>${esc(m.name)}</strong> mentioned you in ${esc(m.label)}</a><div class="muted">${esc(m.text)}</div></li>`).join("")}</ul></div>` : "";
+}
+// Who can be mentioned in a chat: the people who can read it.
+function chatAudience(chatId) {
+  const off = (f) => state.officers.filter(f).map((o) => key(o.id)), pres = off((o) => o.title === "President");
+  let list = [];
+  if (chatId.startsWith("group-")) list = (groupOf(chatId.slice(6))?.members || []).map(key);
+  else if (chatId.startsWith("team-")) list = [...off((o) => o.team === chatId.slice(5)), ...pres];
+  else if (chatId.startsWith("project-")) { const p = projOf(chatId.slice(8)); if (p) list = [...(p.assignees || []).map(key), ...off((o) => o.team && (o.team === p.owner || (p.needsFrom || []).includes(o.team))), ...pres]; }
+  return [...new Set(list)].filter((e) => e !== me());
+}
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const mentionRe = (names, flags) => new RegExp("@(?:" + names.sort((a, b) => b.length - a.length).map(reEsc).join("|") + ")(?![\\p{L}\\p{N}])", flags);
+const firstWord = (n) => n.split(/\s+/)[0];
+// "@Jane (demo)", "@Jane" (if only one Jane is in the chat) or "@jane@utexas.edu"
+function parseMentions(chatId, text) {
+  const aud = chatAudience(chatId), count = {};
+  aud.forEach((e) => { const f = firstWord(nameOf(e)).toLowerCase(); count[f] = (count[f] || 0) + 1; });
+  return aud.filter((e) => { const n = nameOf(e), f = firstWord(n), names = [e, n]; if (f.length > 1 && count[f.toLowerCase()] === 1) names.push(f); return mentionRe(names, "iu").test(text); }).slice(0, 10);
+}
+function mentionHtml(m) {
+  let h = esc(m.text);
+  for (const e of m.mentions || []) { const n = nameOf(e); h = h.replace(mentionRe([esc(e), esc(n), esc(firstWord(n))], "giu"), (x) => `<span class="mention ${key(e) === me() ? "me" : ""}">${x}</span>`); }
+  return h;
+}
+const chatLabel = (id) => (id.startsWith("group-") ? groupOf(id.slice(6))?.name : id.startsWith("team-") ? (team(id.slice(5))?.name || "A") + " team chat" : (projOf(id.slice(8))?.name || "A project") + " chat") || "a chat";
+// Opening a conversation clears its mention bubble.
+function clearMentionsFor(id) {
+  const mine = state.mentions.filter((m) => m.chat === id);
+  if (!mine.length) return;
+  state.mentions = state.mentions.filter((m) => m.chat !== id);
+  mine.forEach((m) => fb.removeMention(me(), m.id).catch(() => {}));
 }
 const bub = (n) => (n ? ` <span class="badge">${n > 9 ? "9+" : n}</span>` : "");
 function navHtml(r) {
@@ -168,6 +235,7 @@ function viewHome() {
   const notes = [...state.notes].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
   return `
   <div class="row"><h1>Hi, ${esc(myName())} 👋</h1></div>
+  ${mentionsCard()}
   <div class="grid cols-2" style="margin-top:12px">
     ${homeTabs()}
 
@@ -191,6 +259,7 @@ function viewHome() {
 function viewMemberHome() {
   const notes = [...state.publicNotes].sort((a, b) => b.date.localeCompare(a.date));
   return `<h1>Hi, ${esc(myName())} 👋</h1>
+  ${mentionsCard()}
   <div class="grid cols-2" style="margin-top:12px">
     <div class="card"><h2>Announcements</h2>${annList(sortedAnns("members"))}</div>
     <div class="card"><h2>Coming up</h2>${C.calendarId ? `<iframe src="${calSrc("&mode=AGENDA&showNav=0&showDate=0&showPrint=0&showTabs=0&showCalendars=0&showTz=0")}" style="height:320px" title="Coming up"></iframe><p class="muted"><a href="#calendar">See the full calendar</a></p>` : `<p class="empty">The calendar isn't connected yet.</p>`}</div>
@@ -209,7 +278,7 @@ const legacyAsksFor = (id) => state.projects.filter((p) => p.cp !== "tasks" && (
 function viewTeams(id) {
   if (!id) return `<h1>Teams</h1><div class="grid cols-3">${C.teams.map((t) => {
     const open = state.projects.filter((p) => p.owner === t.id).length, asks = askTasksFor(t.id).length + legacyAsksFor(t.id).length;
-    return `<a class="card" href="#teams/${t.id}" style="text-decoration:none;color:inherit;border-top:5px solid ${esc(t.color)}"><h2>${esc(t.name)}</h2><p class="muted">${esc(t.desc)}</p><div class="muted">${open} project${open === 1 ? "" : "s"} · ${asks} ask${asks === 1 ? "" : "s"} from others</div></a>`;
+    return `<a class="card" href="#teams/${t.id}" style="text-decoration:none;color:inherit;border-top:5px solid ${esc(t.color)}"><h2>${esc(t.name)}${atBadge("team-" + t.id)}</h2><p class="muted">${esc(t.desc)}</p><div class="muted">${open} project${open === 1 ? "" : "s"} · ${asks} ask${asks === 1 ? "" : "s"} from others</div></a>`;
   }).join("")}</div>`;
   const t = team(id); if (!t) return `<p>Team not found.</p>`;
   const own = state.projects.filter((p) => p.owner === id && !p.parent), at = askTasksFor(id), la = legacyAsksFor(id);
@@ -300,7 +369,7 @@ const ensureOnProject = async (p, email) => { if (email && !(p.assignees || []).
 function projCard(p) {
   const n = p.due ? daysFrom(parse(p.due)) : null, subs = state.projects.filter((x) => x.parent === p.id).length, useTasks = p.cp === "tasks", ts = tasksOf(p.id), tracked = useTasks ? ts.length > 0 : checkpoints(p).length > 0;
   const open = ts.filter((t) => !t.done).sort(byDate);
-  return `<div class="card"><div class="row"><h2><a href="#projects/${esc(p.id)}" style="text-decoration:none">${esc(p.name)}</a></h2>${p.due ? `<span class="due ${cls(n)}">${fmt(parse(p.due))} · ${rel(n)}</span>` : ""}</div>
+  return `<div class="card"><div class="row"><h2><a href="#projects/${esc(p.id)}" style="text-decoration:none">${esc(p.name)}</a>${atBadge("project-" + p.id)}</h2>${p.due ? `<span class="due ${cls(n)}">${fmt(parse(p.due))} · ${rel(n)}</span>` : ""}</div>
     ${p.description ? `<p class="muted" style="white-space:pre-wrap">${esc(p.description.slice(0, 160))}${p.description.length > 160 ? "…" : ""}</p>` : ""}
     ${assignedLine(p)}
     ${tracked ? `<div class="bar"><i style="width:${progress(p)}%"></i></div>${useTasks ? (open.length ? `<ul class="list">${open.slice(0, 3).map((t) => `<li class="task"><strong>${esc(t.label)}</strong><div>${holderChip(t)} ${dueTag(t)}</div></li>`).join("")}</ul>${open.length > 3 ? `<p class="muted">+ ${open.length - 3} more open</p>` : ""}` : `<p class="muted">All checkpoints done 🎉</p>`) : cpRows(p)}` : ""}
@@ -311,7 +380,7 @@ function viewProjects(arg) {
   if (arg) return viewProject(decodeURIComponent(arg));
   const top = state.projects.filter((p) => !p.parent).sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
   const mine = state.projects.filter(onMe);
-  return `<div class="row"><h1>Projects</h1>${officerBtn("+ New project", "addProj")}</div>
+  return `<div class="row"><h1>Projects</h1><span><a class="btn sm" href="#archive">📦 Project archive${state.archive.length ? " (" + archiveRoots().length + ")" : ""}</a> ${officerBtn("+ New project", "addProj")}</span></div>
   ${tip(`Open a project to see who's on it, pick its checkpoints and who does each one, hand things off, and chat. Sub-projects can go as deep as you like.`)}
   ${mine.length ? `<div class="card" style="margin-bottom:16px"><h2>Assigned to you</h2><ul class="list">${mine.map((p) => `<li><a href="#projects/${esc(p.id)}"><strong>${esc(projName(p))}</strong></a>${p.due ? ` <span class="muted">${fmt(parse(p.due))}</span>` : ""}</li>`).join("")}</ul></div>` : ""}
   <div class="grid cols-2">${top.map(projCard).join("") || `<p class="empty">No projects yet.</p>`}</div>`;
@@ -396,7 +465,7 @@ function viewArchive() {
     return `<li><div class="row"><span><strong>${esc(p.parent ? projName(p) : p.name)}</strong><div class="muted">${p.completedAt ? "Completed " + fmt(new Date(p.completedAt)) + " · " : ""}${kids.length} sub-project${kids.length === 1 ? "" : "s"} · ${cps} checkpoint${cps === 1 ? "" : "s"} · ${nts} note${nts === 1 ? "" : "s"}</div></span>
       <span><button class="btn sm" data-a="arch-reopen" data-id="${esc(p.id)}">Bring back</button> ${senior ? `<button class="btn sm del" data-a="arch-del" data-id="${esc(p.id)}">Delete</button>` : ""}</span></div></li>`;
   };
-  return `<div class="row"><h1>Project archive</h1>${senior && roots.length ? `<button class="btn sm del" data-a="arch-clear">Clear all (${roots.length})</button>` : ""}</div>
+  return `<p class="muted"><a href="#projects">← Projects</a></p><div class="row"><h1>Project archive</h1>${senior && roots.length ? `<button class="btn sm del" data-a="arch-clear">Clear all (${roots.length})</button>` : ""}</div>
   ${tip("Completed projects wait here. Deleting one is permanent: it removes the project, its sub-projects, checkpoints, chat and linked meeting notes, which frees up space. Only senior officers can delete.")}
   <div class="card">${roots.length ? `<ul class="list">${roots.map(row).join("")}</ul>` : `<p class="empty">Nothing here yet. Use "Mark completed" on a project to move it here.</p>`}</div>`;
 }
@@ -875,7 +944,7 @@ function unreadCount() {
   const [r, arg] = (location.hash.slice(1) || "home").split("/");
   const viewing = r === "messages" && arg ? decodeURIComponent(arg) : "";
   const dms = state.officer ? Object.entries(convos()).filter(([p, l]) => viewing !== p && isUnread(p, l)).length : 0;
-  return dms + state.groups.filter((g) => viewing !== "group:" + g.id && groupUnread(g)).length;
+  return dms + state.groups.filter((g) => viewing !== "group:" + g.id && (groupUnread(g) || mentioned("group-" + g.id))).length;
 }
 // "Delete conversation" hides it for you only. The other person keeps their copy, and new messages show up again.
 async function clearConversation(peer) {
@@ -900,22 +969,10 @@ function people() {
   return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 function personFields(g) {
-  const ppl = people(), cur = g ? g.members.map(key).filter((e) => e !== key(g.owner)) : [], known = new Set(ppl.map((p) => p.email));
-  return [
-    { name: "picked", label: "Pick people", type: "checks", scroll: true, options: ppl.map((p) => ({ value: p.email, label: p.name + (ppl.filter((q) => q.name === p.name).length > 1 ? " (" + p.email + ")" : "") })), value: cur },
-    { name: "extra", label: "Not in the list? Type a nickname or an email, one per line", type: "textarea", rows: 3, value: cur.filter((e) => !known.has(e)).join("\n") },
-  ];
+  const ppl = people(), cur = g ? g.members.map(key).filter((e) => e !== key(g.owner)) : [];
+  return [{ name: "picked", label: "People in this group", type: "people", value: cur, options: ppl.map((p) => ({ value: p.email, label: p.name + (ppl.filter((q) => q.name === p.name).length > 1 ? " (" + p.email + ")" : "") })) }];
 }
-function resolvePeople(v) {
-  const ppl = people(), out = new Set(v.picked), bad = [];
-  for (const t of String(v.extra || "").split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean)) {
-    if (t.includes("@")) { const e = t.toLowerCase(); /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) ? out.add(e) : bad.push(t); continue; }
-    const hit = ppl.filter((p) => p.name.toLowerCase() === t.toLowerCase());
-    if (hit.length === 1) out.add(hit[0].email); else bad.push(hit.length ? t + " (more than one person has that name, use their email)" : t);
-  }
-  if (bad.length) throw new Error("couldn't find " + bad.join("; ") + ". Try their email.");
-  return [...out];
-}
+const resolvePeople = (v) => [...new Set(v.picked)];
 function groupHeader(g) {
   const own = isOwner(g);
   return `<div class="card"><div class="row"><h2>${esc(g.name)}</h2><span>${own ? `<button class="btn sm" data-a="grp-rename" data-id="${esc(g.id)}">Rename</button> <button class="btn sm" data-a="grp-people" data-id="${esc(g.id)}">People</button> <button class="btn sm del" data-a="grp-delete" data-id="${esc(g.id)}">Delete group</button>` : `<button class="btn sm del" data-a="grp-leave" data-id="${esc(g.id)}">Leave group</button>`}</span></div>
@@ -939,7 +996,7 @@ function viewMessages(arg) {
   const gid = groupArg(arg), grp = gid ? groupOf(gid) : null;
   const peer = arg && !gid ? decodeURIComponent(arg) : "", g = state.officer ? convos() : {};
   const groupList = [...state.groups].sort((a, b) => a.name.localeCompare(b.name));
-  const groupsHtml = `<h3 style="margin-top:14px">Group chats</h3><button class="btn pri sm" data-a="grp-new">+ New group</button><ul class="list">${groupList.map((x) => `<li><a class="${x.id === gid ? "on" : ""}" href="#messages/${encodeURIComponent("group:" + x.id)}" style="text-decoration:none"><strong>${esc(x.name)}</strong>${x.id !== gid && groupUnread(x) ? ' <span class="badge">new</span>' : ""}<div class="muted">${x.members.length} people${isOwner(x) ? " · you own it" : ""}</div></a></li>`).join("") || `<li class="empty">No group chats yet.</li>`}</ul>`;
+  const groupsHtml = `<h3 style="margin-top:14px">Group chats</h3><button class="btn pri sm" data-a="grp-new">+ New group</button><ul class="list">${groupList.map((x) => `<li><a class="${x.id === gid ? "on" : ""}" href="#messages/${encodeURIComponent("group:" + x.id)}" style="text-decoration:none"><strong>${esc(x.name)}</strong>${x.id !== gid && mentioned("group-" + x.id) ? atBadge("group-" + x.id) : x.id !== gid && groupUnread(x) ? ' <span class="badge">new</span>' : ""}<div class="muted">${x.members.length} people${isOwner(x) ? " · you own it" : ""}</div></a></li>`).join("") || `<li class="empty">No group chats yet.</li>`}</ul>`;
   const right = grp ? `<div>${groupHeader(grp)}${chatCard("group-" + grp.id, "Chat", true)}</div>` : null;
   if (!state.officer) return `<h1>Messages</h1><div class="dm"><div class="card">${groupsHtml.replace('<h3 style="margin-top:14px">Group chats</h3>', "")}<p class="muted">Start a group with anyone in the org. You own the groups you start.</p></div>${right || `<div class="card"><p class="empty">Pick a group or start a new one.</p></div>`}</div>`;
   const list = Object.entries(g).sort((a, b) => mt(b[1][b[1].length - 1]) - mt(a[1][a[1].length - 1]));
@@ -978,9 +1035,10 @@ function chatCard(id, heading, isGroup) {
   const msgs = state.chat.id === id ? state.chat.msgs : [];
   return `<div class="card chat"><h2>${esc(heading)}</h2><div id="chatthread" class="thread">${msgs.map((m) => {
     const mine = key(m.from) === me(), who = m.name || nameOf(m.from);
-    return `<div class="msg ${mine ? "mine" : ""}">${av(who)}<div class="bubble ${mine ? "mine" : ""}"><div class="who">${esc(who)}</div>${esc(m.text)}<div class="muted">${stamp(m)}${mine || (isGroup ? isOwner(groupOf(id.slice(6))) : isPresident()) ? ` <button type="button" class="lnk" data-a="chat-del" data-chat="${esc(id)}" data-id="${esc(m.id)}">delete</button>` : ""}</div></div></div>`;
+    return `<div class="msg ${mine ? "mine" : ""}">${av(who)}<div class="bubble ${mine ? "mine" : ""}"><div class="who">${esc(who)}</div>${mentionHtml(m)}<div class="muted">${stamp(m)}${mine || (isGroup ? isOwner(groupOf(id.slice(6))) : isPresident()) ? ` <button type="button" class="lnk" data-a="chat-del" data-chat="${esc(id)}" data-id="${esc(m.id)}">delete</button>` : ""}</div></div></div>`;
   }).join("") || `<p class="empty">No messages yet. Say hi 👋</p>`}</div>
-  <form id="chatform" data-chat="${esc(id)}" class="row" style="flex-wrap:nowrap;margin-top:10px"><input id="chattext" name="text" autocomplete="off" maxlength="2000" placeholder="Write a message…"><button class="btn pri">Send</button></form></div>`;
+  <div id="mentionbox" class="mbox" hidden></div>
+  <form id="chatform" data-chat="${esc(id)}" class="row" style="flex-wrap:nowrap;margin-top:10px"><input id="chattext" name="text" autocomplete="off" maxlength="2000" placeholder="Write a message… (type @ to mention someone)"><button class="btn pri">Send</button></form></div>`;
 }
 
 // Officers can preview exactly what a member sees: while previewing, the page is drawn as if they weren't an officer.
@@ -995,7 +1053,9 @@ function renderNow() {
   if (!state.officer && !MEMBER_TABS.includes(r)) r = "home";
   const views = { home: state.officer ? viewHome : viewMemberHome, teams: () => viewTeams(arg), projects: () => viewProjects(arg), notes: viewNotes, calendar: viewCalendar, requests: viewRequests, messages: () => viewMessages(arg), archive: viewArchive, drive: viewDrive, people: viewPeople, settings: viewSettings, profile: viewProfile, start: viewStart };
   if (r === "drive" && drv.need && drive.connected()) { drv.need = false; loadDrive(false); }
-  syncChat(chatFor(r, arg));
+  const cid = chatFor(r, arg);
+  syncChat(cid);
+  if (cid) clearMentionsFor(cid);
   if (r === "projects" && arg) markSeen(decodeURIComponent(arg)); // opening a project you were added to clears its alert
   const keep = document.activeElement?.id, dmv = $("#dmtext")?.value, cmv = $("#chattext")?.value;
   $("#view").innerHTML = (views[r] || viewHome)();
@@ -1018,13 +1078,25 @@ function renderNow() {
 document.addEventListener("input", (e) => {
   if (e.target.id === "nq") { noteFilter.q = e.target.value; render(); }
 });
+document.addEventListener("input", (e) => {
+  if (e.target.id !== "chattext") return;
+  const box = $("#mentionbox"), el = e.target, m = /(?:^|\s)@([^@\n]{0,30})$/.exec(el.value.slice(0, el.selectionStart));
+  if (!m) { box.hidden = true; return; }
+  const q = m[1].toLowerCase(), list = chatAudience($("#chatform").dataset.chat).map((x) => nameOf(x)).filter((n) => n.toLowerCase().startsWith(q)).slice(0, 6);
+  box.innerHTML = list.map((n) => `<button type="button" class="btn sm" data-a="mention-pick" data-n="${esc(n)}">@${esc(n)}</button>`).join("");
+  box.hidden = !list.length;
+});
 document.addEventListener("submit", async (e) => {
   if (e.target.id !== "chatform") return;
   e.preventDefault();
   const text = e.target.elements.text.value.trim(), chatId = e.target.dataset.chat;
   if (!text) return;
   e.target.elements.text.value = "";
-  try { await fb.sendChat(chatId, { from: me(), name: myName(), text }); } catch (err) { alert("Could not send: " + err.message); }
+  const mentions = parseMentions(chatId, text), label = chatLabel(chatId);
+  try {
+    await fb.sendChat(chatId, { from: me(), name: myName(), text, ...(mentions.length ? { mentions } : {}) });
+    for (const to of mentions) fb.sendMention(to, { chat: chatId, label, from: me(), name: myName(), text: text.slice(0, 140) }).catch(() => {});
+  } catch (err) { alert("Could not send: " + err.message); }
 });
 document.addEventListener("submit", async (e) => {
   if (e.target.id !== "dmform") return;
@@ -1059,6 +1131,10 @@ document.addEventListener("click", async (e) => {
   if (a === "home-tab") { state.homeTab = b.dataset.t; return render(); }
   if (a.startsWith("grp-")) return groupAction(a, b);
   if (a.startsWith("arch-")) return archAction(a, b);
+  if (a === "mention-pick") {
+    const el = $("#chattext"), at = el.selectionStart ?? el.value.length, before = el.value.slice(0, at).replace(/@([^@\n]{0,30})$/, "@" + b.dataset.n + " ");
+    el.value = before + el.value.slice(at); el.focus(); el.setSelectionRange(before.length, before.length); $("#mentionbox").hidden = true; return;
+  }
   if (a === "dm-clear") return clearConversation(b.dataset.peer);
   if (a === "chat-del") { try { await fb.removeChat(b.dataset.chat, b.dataset.id); } catch (err) { alert("Could not delete: " + err.message); } return; }
   if (a === "del" && confirm("Delete this item?")) { await fb.removeItem(b.dataset.c, b.dataset.id); if (b.dataset.c === "notes") await fb.removeItem("publicNotes", b.dataset.id).catch(() => {}); }
@@ -1223,6 +1299,7 @@ fb.onAuth(async (user) => {
   { // the shared name list (so people can add each other to chats by nickname), and the chats I'm in
     const em = user.email.toLowerCase();
     fb.watch("directory", (d) => { state.dir = d; render(); });
+    fb.watchMentions(em, (d) => { state.mentions = d; render(); });
     fb.getItem(role === "officer" ? "officers" : "members", em).catch(() => null).then((doc) => fb.mergeItem("directory", em, { name: (state.nick || doc?.name || user.displayName || em).slice(0, 40) })).catch(() => {});
     const lastSubs = {};
     fb.watchGroups(em, (d) => { // one tiny listener per chat for the newest message, to know when something is unread
