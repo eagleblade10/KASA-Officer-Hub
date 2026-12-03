@@ -6,7 +6,7 @@ import { applySettings } from "./settings.js";
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const url = (u) => (/^https?:\/\//i.test(u || "") ? esc(u) : "#");
-const state = { user: null, officer: false, announcements: [], projects: [], notes: [], users: [], messages: [], members: [], officers: [], signups: [], pending: false, sms: null, nick: "", smsList: [], links: [], publicLinks: [], publicNotes: [], pages: [], pubDoc: null, setDoc: null, teamPerms: {}, blocked: [], mirrored: false, preview: false, canPreview: false, tasks: [], userState: {}, homeTab: "mine", chat: { id: "", msgs: [], unsub: null } };
+const state = { user: null, officer: false, announcements: [], projects: [], notes: [], users: [], messages: [], members: [], officers: [], signups: [], pending: false, sms: null, nick: "", smsList: [], links: [], publicLinks: [], publicNotes: [], pages: [], pubDoc: null, setDoc: null, teamPerms: {}, blocked: [], mirrored: false, preview: false, canPreview: false, tasks: [], allTasks: [], allProjects: [], archive: [], dir: [], groupLast: {}, groups: [], userState: {}, homeTab: "mine", chat: { id: "", msgs: [], unsub: null } };
 const team = (id) => C.teams.find((t) => t.id === id);
 const chip = (id) => { const t = team(id); return t ? `<span class="chip" style="--c:${esc(t.color)}">${esc(t.name)}</span>` : id === "all" ? `<span class="chip">All org</span>` : ""; };
 
@@ -66,10 +66,10 @@ function openForm(title, fields, onSubmit) {
 const teamOpts = (all) => [...(all ? [{ value: "all", label: "All org" }] : []), ...C.teams.map((t) => ({ value: t.id, label: t.name }))];
 
 // ---------- views ----------
-const MEMBER_TABS = ["home", "calendar", "profile"]; // everything a plain member can open
+const MEMBER_TABS = ["home", "messages", "calendar", "profile"]; // everything a plain member can open
 // ---------- Top bar: Start here, Home, then Operations / Communications / Settings menus ----------
-const NAV_LABEL = { start: "Start here", home: "Home", teams: "Teams", projects: "Projects", notes: "Meeting notes", drive: "Drive", requests: "Requests", calendar: "Calendar", messages: "Messages", people: "People", profile: "Profile", settings: "Hub settings" };
-const NAV_GROUPS = [["Operations", ["teams", "projects", "notes", "drive", "requests", "calendar"]], ["Communications", ["messages", "people"]], ["Settings", ["profile", "settings"]]];
+const NAV_LABEL = { start: "Start here", home: "Home", teams: "Teams", projects: "Projects", archive: "Project archive", notes: "Meeting notes", drive: "Drive", requests: "Requests", calendar: "Calendar", messages: "Messages", people: "People", profile: "Profile", settings: "Hub settings" };
+const NAV_GROUPS = [["Operations", ["teams", "projects", "archive", "notes", "drive", "requests", "calendar"]], ["Communications", ["messages", "people"]], ["Settings", ["profile", "settings"]]];
 const navVisible = (k) => (k === "people" || k === "settings" ? isSenior() : true);
 let openMenu = "";
 
@@ -81,7 +81,7 @@ const onMe = (p) => (p.assignees || []).some((e) => key(e) === me());
 const newOnPlate = () => state.projects.filter((p) => onMe(p) && !seenProjects().includes(p.id)); // projects I was added to and haven't opened
 const pendingList = () => { const have = new Set([...state.officers, ...state.members].map((d) => key(d.id))); return dedupe(state.signups).filter((u) => !have.has(key(u.id))); };
 function badges() {
-  if (!state.officer) return {};
+  if (!state.officer) return { messages: unreadCount() };
   const mine = mineTasks().length + newOnPlate().length;
   return { home: mine, projects: mine, teams: teamAskTasks().length, messages: unreadCount(), people: isSenior() ? pendingList().length : 0 };
 }
@@ -121,11 +121,13 @@ document.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") toggleMenu(""); });
 window.addEventListener("resize", () => toggleMenu(""));
 $("#nav").addEventListener("scroll", () => toggleMenu(""));
+// A long explanation hides behind a small "i" so pages stay short and easy to scan.
+const tip = (html) => `<details class="tip"><summary title="What's this?">i</summary><p class="muted">${html}</p></details>`;
 const officerBtn = (label, action, extra = "") => (state.officer ? `<button class="btn pri sm" data-a="${action}" ${extra}>${label}</button>` : "");
 const delBtn = (coll, id) => (state.officer ? `<button class="btn sm del" data-a="del" data-c="${coll}" data-id="${esc(id)}">Delete</button>` : "");
 
 const sortedAnns = (aud) => state.announcements.filter((a) => (a.audience === "members" ? "members" : "officers") === aud).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || ms(b.created) - ms(a.created));
-const annList = (list) => list.length ? list.map((a) => `<div class="card ${a.pinned ? "pin" : ""}" style="margin-top:8px"><div class="row"><strong>${a.pinned ? "📌 " : ""}${esc(a.title)}</strong>${delBtn("announcements", a.id)}</div><div style="white-space:pre-wrap">${esc(a.body)}</div></div>`).join("") : `<p class="empty">No announcements.</p>`;
+const annList = (list) => list.length ? list.map((a) => `<div class="card ${a.pinned ? "pin" : ""}" style="margin-top:8px"><div class="row"><strong>${a.pinned ? "📌 " : ""}${esc(a.title)}</strong>${delBtn("announcements", a.id)}</div>${(a.body || "").length > 140 ? `<div>${esc(a.body.slice(0, 140))}…</div><details class="more"><summary>Read more</summary><div style="white-space:pre-wrap">${esc(a.body)}</div></details>` : `<div style="white-space:pre-wrap">${esc(a.body)}</div>`}</div>`).join("") : `<p class="empty">No announcements.</p>`;
 // Linktree-style: one wide button per link. Officers also get a small × to remove one.
 const linkButtons = () => [...state.publicLinks].sort((a, b) => ms(a.created) - ms(b.created)).map((l) => `<div class="row" style="margin:6px 0;flex-wrap:nowrap"><a class="btn" style="flex:1;text-align:center;padding:10px" target="_blank" rel="noopener" href="${url(l.url)}">${esc(l.name)}</a>${state.officer ? `<button class="btn sm del" data-a="del" data-c="publicLinks" data-id="${esc(l.id)}" title="Remove">×</button>` : ""}</div>`).join("");
 const calSrc = (extra = "") => `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(C.calendarId)}&ctz=${encodeURIComponent(C.calendarTimezone)}&showTitle=0${extra}`;
@@ -216,7 +218,7 @@ function viewTeams(id) {
   return `<p><a href="#teams">← All teams</a></p><div class="row"><h1>${chip(id)} ${esc(t.name)}</h1><span>
     ${["slack", "drive"].filter((k) => t[k] && t[k] !== "#").map((k) => `<a class="btn sm" target="_blank" rel="noopener" href="${url(t[k])}">${k[0].toUpperCase() + k.slice(1)}</a>`).join(" ")}</span></div><p class="muted">${esc(t.desc)}</p>
   <div class="grid cols-2">
-    <div class="card"><h2>Asks from other teams</h2><p class="muted">Checkpoints other teams handed to ${esc(t.name)}, and projects that need something from ${esc(t.name)}.</p>${at.length || la.length ? `<ul class="list">${at.map((x) => taskRow(x)).join("")}${la.map((p) => { const nx = checkpoints(p).find((c) => !c.done); return `<li><strong>${esc(p.name)}</strong> ${chip(p.owner)}<div class="muted">${nx ? `${esc(nx.label)} · <span class="due ${cls(daysFrom(nx.date))}">${rel(daysFrom(nx.date))}</span>` : "All checkpoints done"}</div></li>`; }).join("")}</ul>` : `<p class="empty">No open asks.</p>`}</div>
+    <div class="card"><h2>Asks from other teams</h2>${tip(`Checkpoints other teams handed to ${esc(t.name)}, and projects that need something from ${esc(t.name)}.`)}${at.length || la.length ? `<ul class="list">${at.map((x) => taskRow(x)).join("")}${la.map((p) => { const nx = checkpoints(p).find((c) => !c.done); return `<li><strong>${esc(p.name)}</strong> ${chip(p.owner)}<div class="muted">${nx ? `${esc(nx.label)} · <span class="due ${cls(daysFrom(nx.date))}">${rel(daysFrom(nx.date))}</span>` : "All checkpoints done"}</div></li>`; }).join("")}</ul>` : `<p class="empty">No open asks.</p>`}</div>
     <div class="card"><h2>${esc(t.name)} projects</h2>${own.length ? `<ul class="list">${own.map((p) => `<li><a href="#projects/${esc(p.id)}"><strong>${esc(p.name)}</strong></a> <span class="muted">${p.due ? "due " + fmt(parse(p.due)) + " · " : ""}${progress(p)}%</span></li>`).join("")}</ul>` : `<p class="empty">None yet.</p>`}</div>
     ${chat}
     ${teamRosterCards(t)}
@@ -240,7 +242,7 @@ const descendants = (id) => {
   const out = [], seen = new Set([id]), stack = [id];
   while (stack.length) {
     const cur = stack.pop();
-    for (const c of state.projects.filter((x) => x.parent === cur)) if (!seen.has(c.id)) { seen.add(c.id); out.push(c); stack.push(c.id); }
+    for (const c of state.allProjects.filter((x) => x.parent === cur)) if (!seen.has(c.id)) { seen.add(c.id); out.push(c); stack.push(c.id); }
   }
   return out;
 };
@@ -310,7 +312,7 @@ function viewProjects(arg) {
   const top = state.projects.filter((p) => !p.parent).sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
   const mine = state.projects.filter(onMe);
   return `<div class="row"><h1>Projects</h1>${officerBtn("+ New project", "addProj")}</div>
-  <p class="muted">Open a project to see who's on it, pick its checkpoints and who does each one, hand things off, and chat. Sub-projects can go as deep as you like.</p>
+  ${tip(`Open a project to see who's on it, pick its checkpoints and who does each one, hand things off, and chat. Sub-projects can go as deep as you like.`)}
   ${mine.length ? `<div class="card" style="margin-bottom:16px"><h2>Assigned to you</h2><ul class="list">${mine.map((p) => `<li><a href="#projects/${esc(p.id)}"><strong>${esc(projName(p))}</strong></a>${p.due ? ` <span class="muted">${fmt(parse(p.due))}</span>` : ""}</li>`).join("")}</ul></div>` : ""}
   <div class="grid cols-2">${top.map(projCard).join("") || `<p class="empty">No projects yet.</p>`}</div>`;
 }
@@ -329,10 +331,10 @@ function viewProject(id) {
   };
   const cpCard = useTasks
     ? `<div class="card" style="grid-column:1/-1"><div class="row"><h2>Checkpoints</h2><span>${manage ? `<button class="btn pri sm" data-a="task-add" ${px}>+ Checkpoint</button> ` : ""}${manage && p.due && !ts.length ? `<button class="btn sm" data-a="task-starter" ${px}>Add a starter set</button>` : ""}</span></div>${ts.length ? `<div class="bar"><i style="width:${progress(p)}%"></i></div>${waitingLine(ts)}<ul class="list">${ts.map((t) => taskRow(t, { noProject: true, full: true })).join("")}</ul>` : `<p class="empty">No checkpoints yet. Add the steps this project needs, and who's doing each one.</p>`}</div>`
-    : legacy ? `<div class="card" style="grid-column:1/-1"><div class="row"><h2>Checkpoints</h2>${manage ? `<button class="btn sm" data-a="proj-convert" ${x}>Choose my own checkpoints</button>` : ""}</div><div class="bar"><i style="width:${progress(p)}%"></i></div>${cpRows(p)}<p class="muted">These were added automatically. "Choose my own checkpoints" turns them into ones you can edit, assign to people or teams, and hand off.</p></div>` : "";
+    : legacy ? `<div class="card" style="grid-column:1/-1"><div class="row"><h2>Checkpoints</h2>${manage ? `<button class="btn sm" data-a="proj-convert" ${x}>Choose my own checkpoints</button>` : ""}</div><div class="bar"><i style="width:${progress(p)}%"></i></div>${cpRows(p)}${tip(`These were added automatically. "Choose my own checkpoints" turns them into ones you can edit, assign to people or teams, and hand off.`)}</div>` : "";
   const chat = state.officer ? (canChatProject(p) ? chatCard("project-" + id, "Project chat") : `<div class="card"><h2>Project chat</h2><p class="muted">Only people on this project and the President can see this chat.</p></div>`) : "";
   return `<p class="muted"><a href="#projects">Projects</a> / ${crumbs}${esc(p.name)}</p>
-  <div class="row"><h1>${esc(p.name)}</h1><span>${p.due ? `<span class="due ${cls(n)}">${fmt(parse(p.due))} · ${rel(n)}</span> ` : ""}${officerBtn("Edit", "proj-edit", x)}</span></div>
+  <div class="row"><h1>${esc(p.name)}</h1><span>${p.due ? `<span class="due ${cls(n)}">${fmt(parse(p.due))} · ${rel(n)}</span> ` : ""}${officerBtn("Edit", "proj-edit", x)} ${manage ? `<button class="btn sm" data-a="proj-complete" ${x}>✓ Mark completed</button>` : ""}</span></div>
   ${p.description ? `<p style="white-space:pre-wrap">${esc(p.description)}</p>` : ""}
   ${assignedLine(p)}
   <div class="grid cols-2" style="margin-top:12px">
@@ -344,7 +346,7 @@ function viewProject(id) {
     ${notes.length ? `<ul class="list">${notes.map(noteLi).join("")}</ul>` : `<p class="empty">No notes linked yet.</p>`}</div>
    ${chat}
   </div>
-  ${isSenior() ? `<p style="margin-top:16px"><button class="btn sm del" data-a="proj-del" ${x}>Delete this ${p.parent ? "sub-project" : "project"} and everything inside it</button></p>` : ""}`;
+`;
 }
 
 async function projAction(a, b) {
@@ -365,15 +367,56 @@ async function projAction(a, b) {
     else if (a === "proj-rmlink") {
       if (b.dataset.k) await fb.updateItem("projects", p.id, { [b.dataset.k]: "" });
       else await fb.updateItem("projects", p.id, { links: (p.links || []).filter((_, i) => i !== Number(b.dataset.i)) });
-    } else if (a === "proj-del") {
+    } else if (a === "proj-complete") {
       const kids = descendants(p.id);
-      if (!confirm(`Delete "${p.name}"${kids.length ? ` and the ${kids.length} sub-project${kids.length === 1 ? "" : "s"} inside it` : ""}? Meeting-note links stay in the Notes tab.`)) return;
-      for (const k of [...kids, p]) { for (const t of tasksOf(k.id)) await fb.removeItem("tasks", t.id); }
-      for (const k of kids) await fb.removeItem("projects", k.id);
-      await fb.removeItem("projects", p.id);
-      location.hash = p.parent ? "#projects/" + p.parent : "#projects";
+      if (!confirm(`Mark "${p.name}" completed? It moves to the Project archive${kids.length ? ` along with its ${kids.length} sub-project${kids.length === 1 ? "" : "s"}` : ""}. You can bring it back from there.`)) return;
+      const at = new Date().toISOString();
+      for (const k of [...kids, p]) await fb.updateItem("projects", k.id, { completed: true, completedAt: at });
+      location.hash = p.parent && state.allProjects.some((x) => x.id === p.parent && !x.completed) ? "#projects/" + p.parent : "#projects";
     }
   } catch (err) { alert("Could not update: " + err.message); }
+}
+
+// Deleting a project removes everything tied to it, so the database doesn't fill up with leftovers.
+async function deleteProjectTree(p) {
+  const all = [...descendants(p.id), p];
+  for (const k of all) {
+    await fb.deleteChat("project-" + k.id); // the project's chat messages
+    for (const t of state.allTasks.filter((x) => x.projectId === k.id)) await fb.removeItem("tasks", t.id); // its checkpoints
+    for (const n of state.notes.filter((x) => x.project === k.id)) { await fb.removeItem("notes", n.id); await fb.removeItem("publicNotes", n.id).catch(() => {}); } // its meeting notes
+  }
+  for (const k of all) await fb.removeItem("projects", k.id); // the project and its sub-projects
+}
+const archiveRoots = () => state.archive.filter((p) => !p.parent || !state.archive.some((q) => q.id === p.parent)).sort((a, b) => String(b.completedAt || "").localeCompare(String(a.completedAt || "")));
+function viewArchive() {
+  const roots = archiveRoots(), senior = isSenior();
+  const row = (p) => {
+    const kids = descendants(p.id), ids = new Set([p.id, ...kids.map((k) => k.id)]);
+    const cps = state.allTasks.filter((t) => ids.has(t.projectId)).length, nts = state.notes.filter((n) => ids.has(n.project)).length;
+    return `<li><div class="row"><span><strong>${esc(p.parent ? projName(p) : p.name)}</strong><div class="muted">${p.completedAt ? "Completed " + fmt(new Date(p.completedAt)) + " · " : ""}${kids.length} sub-project${kids.length === 1 ? "" : "s"} · ${cps} checkpoint${cps === 1 ? "" : "s"} · ${nts} note${nts === 1 ? "" : "s"}</div></span>
+      <span><button class="btn sm" data-a="arch-reopen" data-id="${esc(p.id)}">Bring back</button> ${senior ? `<button class="btn sm del" data-a="arch-del" data-id="${esc(p.id)}">Delete</button>` : ""}</span></div></li>`;
+  };
+  return `<div class="row"><h1>Project archive</h1>${senior && roots.length ? `<button class="btn sm del" data-a="arch-clear">Clear all (${roots.length})</button>` : ""}</div>
+  ${tip("Completed projects wait here. Deleting one is permanent: it removes the project, its sub-projects, checkpoints, chat and linked meeting notes, which frees up space. Only senior officers can delete.")}
+  <div class="card">${roots.length ? `<ul class="list">${roots.map(row).join("")}</ul>` : `<p class="empty">Nothing here yet. Use "Mark completed" on a project to move it here.</p>`}</div>`;
+}
+async function archAction(a, b) {
+  const p = state.archive.find((x) => x.id === b.dataset.id);
+  try {
+    if (a === "arch-reopen" && p) for (const k of [p, ...descendants(p.id)]) await fb.updateItem("projects", k.id, { completed: false, completedAt: "" });
+    else if (a === "arch-del" && p) {
+      const kids = descendants(p.id);
+      if (!confirm(`DELETE "${p.name}" for good?\n\nThis permanently removes the project${kids.length ? `, its ${kids.length} sub-project${kids.length === 1 ? "" : "s"}` : ""}, all of its checkpoints, its chat and its linked meeting notes. It can't be undone.`)) return;
+      await deleteProjectTree(p);
+    } else if (a === "arch-clear") {
+      const roots = archiveRoots(), total = state.archive.length;
+      if (!roots.length) return;
+      if (!confirm(`⚠️ WARNING: you are about to DELETE EVERYTHING in the archive.\n\n${roots.length} project${roots.length === 1 ? "" : "s"} (${total} counting sub-projects) will be erased, along with every checkpoint, chat message and linked meeting note that belongs to them. This can't be undone.`)) return;
+      if ((prompt("Type DELETE (in capital letters) to erase the whole archive.") || "").trim() !== "DELETE") { alert("Nothing was deleted."); return; }
+      for (const p0 of roots) await deleteProjectTree(p0);
+      alert("The archive is empty.");
+    }
+  } catch (err) { alert("Could not finish: " + err.message + ". Anything already removed stays removed; run it again to continue."); }
 }
 
 async function taskAction(a, b) {
@@ -477,7 +520,7 @@ function viewDrive() {
     const id = C.driveRootId;
     return `<h1>Drive</h1>` + (id ? `<p class="muted">Shows the files your own Google account can access. <a target="_blank" rel="noopener" href="https://drive.google.com/drive/folders/${esc(id)}">Open in Drive</a></p><iframe src="https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(id)}#list" style="height:70vh" title="Drive folder"></iframe>` : `<p class="empty">Set <code>driveRootId</code> in js/config.js to show your Drive folder here.</p>`);
   }
-  if (!drive.connected()) return `<h1>Drive</h1><div class="card"><p>Connect Google Drive to browse and manage the org's shared files here. You'll only see and change what your own Google account already has access to.</p><button class="btn pri" data-a="drv-connect">Connect Google Drive</button><p class="muted">Google will ask for permission. You can revoke it anytime at myaccount.google.com/permissions.</p></div>`;
+  if (!drive.connected()) return `<h1>Drive</h1><div class="card"><p>Connect Google Drive to browse and manage the org's shared files here. You'll only see and change what your own Google account already has access to.</p><button class="btn pri" data-a="drv-connect">Connect Google Drive</button>${tip(`Google will ask for permission. You can revoke it anytime at myaccount.google.com/permissions.`)}</div>`;
   const crumbs = drv.stack.map((s, i) => `<a href="#drive" data-a="drv-crumb" data-i="${i}">${esc(s.name)}</a>`).join(" / ");
   const rows = drv.files.map((f) => {
     const isF = f.mimeType === drive.FOLDER, n = esc(f.name);
@@ -616,7 +659,7 @@ function viewPeople() {
     ${members.length ? `<ul class="list">${members.map((m) => `<li><div class="row">${who(m)}<span>${pres ? `<button class="btn sm" data-a="ppl-promote" data-id="${esc(m.id)}" data-n="${esc(m.name || "")}">Make officer</button> ` : ""}<button class="btn sm del" data-a="ppl-remove" data-id="${esc(m.id)}">Remove</button></span></div></li>`).join("")}</ul>` : `<p class="empty">No members yet.</p>`}</div>
    ${smsListCard()}
    <div class="card"><h2>Officers <span class="badge">${offs.length}</span></h2><ul class="list">${offs.map(offRow).join("")}</ul>
-    <p class="muted">Senior officers have full access. Junior officers can do only what their team's senior officers allow (set on the team's page). New officers from Slack start as junior. ${pres ? "You're the President, so you can change all of this." : "Only the President can change these."}</p></div>
+    ${tip(`Senior officers have full access. Junior officers can do only what their team's senior officers allow (set on the team's page). New officers from Slack start as junior. ${pres ? "You're the President, so you can change all of this." : "Only the President can change these."}`)}</div>
    ${blockedCard}
   </div>`;
 }
@@ -709,6 +752,7 @@ document.addEventListener("submit", async (e) => {
     const extra = [];
     if (!state.pending) extra.push(fb.updateItem(state.officer ? "officers" : "members", me(), { name }));
     if (state.sms) extra.push(fb.updateItem("smsConsent", me(), { name }));
+    if (!state.pending) extra.push(fb.mergeItem("directory", me(), { name }));
     await Promise.allSettled(extra);
     state.nick = name;
     if (state.pending) $("#nickcard").innerHTML = nickInner(); else render();
@@ -741,10 +785,10 @@ function smsListCard() {
   if (!C.sms?.enabled) return "";
   const on = optIns();
   return `<div class="card"><h2>Text alerts list <span class="badge">${on.length}</span></h2>
-  <p class="muted">Approved people who ticked the opt-in box, each with a saved record of when and what they agreed to. We can't check who owns a number, so have your texting service send a confirmation text ("Reply YES") before the first real message.</p>
+  ${tip(`Approved people who ticked the opt-in box, each with a saved record of when and what they agreed to. We can't check who owns a number, so have your texting service send a confirmation text ("Reply YES") before the first real message.`)}
   ${on.length ? `<ul class="list" style="max-height:260px;overflow:auto">${on.map((x) => `<li><div class="row"><span><strong>${esc(x.name || x.id)}</strong> <span class="muted">${esc(x.phone)}</span></span><button class="btn sm del" data-a="sms-optout" data-id="${esc(x.id)}">Mark STOP</button></div></li>`).join("")}</ul>` : `<p class="empty">No one has opted in yet.</p>`}
   <button class="btn sm" data-a="sms-csv">Download CSV</button> <button class="btn sm" data-a="sms-copy">Copy numbers</button>
-  <p class="muted">This site can't send texts itself. Upload the list to your texting service. If someone replies STOP, click "Mark STOP" here too so they drop off the list.</p></div>`;
+  ${tip(`This site can't send texts itself. Upload the list to your texting service. If someone replies STOP, click "Mark STOP" here too so they drop off the list.`)}</div>`;
 }
 async function smsAction(a, b) {
   try {
@@ -812,7 +856,7 @@ async function postToSlack(a) {
 
 // ---------- direct messages ----------
 const me = () => state.user.email.toLowerCase();
-const nameOf = (e) => state.users.find((u) => u.email === e)?.name || e;
+const nameOf = (e) => state.users.find((u) => u.email === e)?.name || state.dir.find((u) => key(u.id) === e)?.name || e;
 const getRead = (p) => { try { return Number(localStorage.getItem("read:" + p)) || 0; } catch { return 0; } };
 const setRead = (p) => { try { localStorage.setItem("read:" + p, String(Date.now())); } catch {} };
 const mt = (m) => ms(m.created) || Infinity;
@@ -829,7 +873,9 @@ const isUnread = (p, l) => { const last = l[l.length - 1]; return last.from !== 
 function unreadCount() {
   if (!state.user) return 0;
   const [r, arg] = (location.hash.slice(1) || "home").split("/");
-  return Object.entries(convos()).filter(([p, l]) => !(r === "messages" && arg && decodeURIComponent(arg) === p) && isUnread(p, l)).length;
+  const viewing = r === "messages" && arg ? decodeURIComponent(arg) : "";
+  const dms = state.officer ? Object.entries(convos()).filter(([p, l]) => viewing !== p && isUnread(p, l)).length : 0;
+  return dms + state.groups.filter((g) => viewing !== "group:" + g.id && groupUnread(g)).length;
 }
 // "Delete conversation" hides it for you only. The other person keeps their copy, and new messages show up again.
 async function clearConversation(peer) {
@@ -840,24 +886,80 @@ async function clearConversation(peer) {
   try { await fb.mergeItem("userState", me(), { cleared: { [k]: t } }); } catch (err) { alert("Couldn't save that: " + err.message); }
 }
 
+// ---------- Group chats: anyone approved can start one. The owner renames it and edits who is in it; others can only leave ----------
+const groupOf = (id) => state.groups.find((g) => g.id === id);
+const isOwner = (g) => !!g && key(g.owner || "") === me();
+const groupArg = (arg) => (arg && decodeURIComponent(arg).startsWith("group:") ? decodeURIComponent(arg).slice(6) : "");
+const groupUnread = (g) => { const l = state.groupLast[g.id]; return !!l && key(l.from || "") !== me() && mt(l) > getRead("group:" + g.id); };
+// Everyone who has signed in to the hub: officers and members (from the shared name list), minus yourself.
+function people() {
+  const m = new Map();
+  for (const u of state.dir) m.set(key(u.id), { email: key(u.id), name: u.name || u.id });
+  for (const u of state.users) m.set(u.email, { email: u.email, name: u.name });
+  m.delete(me());
+  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+function personFields(g) {
+  const ppl = people(), cur = g ? g.members.map(key).filter((e) => e !== key(g.owner)) : [], known = new Set(ppl.map((p) => p.email));
+  return [
+    { name: "picked", label: "Pick people", type: "checks", scroll: true, options: ppl.map((p) => ({ value: p.email, label: p.name + (ppl.filter((q) => q.name === p.name).length > 1 ? " (" + p.email + ")" : "") })), value: cur },
+    { name: "extra", label: "Not in the list? Type a nickname or an email, one per line", type: "textarea", rows: 3, value: cur.filter((e) => !known.has(e)).join("\n") },
+  ];
+}
+function resolvePeople(v) {
+  const ppl = people(), out = new Set(v.picked), bad = [];
+  for (const t of String(v.extra || "").split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean)) {
+    if (t.includes("@")) { const e = t.toLowerCase(); /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) ? out.add(e) : bad.push(t); continue; }
+    const hit = ppl.filter((p) => p.name.toLowerCase() === t.toLowerCase());
+    if (hit.length === 1) out.add(hit[0].email); else bad.push(hit.length ? t + " (more than one person has that name, use their email)" : t);
+  }
+  if (bad.length) throw new Error("couldn't find " + bad.join("; ") + ". Try their email.");
+  return [...out];
+}
+function groupHeader(g) {
+  const own = isOwner(g);
+  return `<div class="card"><div class="row"><h2>${esc(g.name)}</h2><span>${own ? `<button class="btn sm" data-a="grp-rename" data-id="${esc(g.id)}">Rename</button> <button class="btn sm" data-a="grp-people" data-id="${esc(g.id)}">People</button> <button class="btn sm del" data-a="grp-delete" data-id="${esc(g.id)}">Delete group</button>` : `<button class="btn sm del" data-a="grp-leave" data-id="${esc(g.id)}">Leave group</button>`}</span></div>
+    <p class="muted">${g.members.map((e) => esc(key(e) === me() ? "you" : nameOf(key(e))) + (key(e) === key(g.owner) ? " (owner)" : "")).join(", ")}</p></div>`;
+}
+async function groupAction(a, b) {
+  const g = groupOf(b.dataset.id);
+  if (a === "grp-new") return openForm("New group chat", [{ name: "name", label: "Group name", required: true, ph: "Gala planning" }, ...personFields(null)], async (v) => {
+    const members = [me(), ...resolvePeople(v).filter((e) => e !== me())].slice(0, 30);
+    const r = await fb.addItem("groups", { name: v.name.slice(0, 60), owner: me(), members });
+    location.hash = "#messages/" + encodeURIComponent("group:" + r.id);
+  });
+  if (!g) return;
+  if (a === "grp-rename") return openForm("Rename group", [{ name: "name", label: "Group name", required: true, value: g.name }], (v) => fb.updateItem("groups", g.id, { name: v.name.slice(0, 60) }));
+  if (a === "grp-people") return openForm("Add or remove people", personFields(g), (v) => fb.updateItem("groups", g.id, { members: [key(g.owner), ...resolvePeople(v).filter((e) => e !== key(g.owner))].slice(0, 30) }));
+  if (a === "grp-leave" && confirm(`Leave "${g.name}"? You won't see it anymore unless the owner adds you back.`)) { location.hash = "#messages"; await fb.updateItem("groups", g.id, { members: g.members.filter((e) => key(e) !== me()) }).catch((err) => alert("Couldn't leave: " + err.message)); }
+  if (a === "grp-delete" && confirm(`Delete "${g.name}" for everyone? All its messages are erased and this can't be undone.`)) { location.hash = "#messages"; await fb.deleteGroup(g.id).catch((err) => alert("Couldn't delete: " + err.message)); }
+}
+
 function viewMessages(arg) {
-  const peer = arg ? decodeURIComponent(arg) : "", g = convos();
+  const gid = groupArg(arg), grp = gid ? groupOf(gid) : null;
+  const peer = arg && !gid ? decodeURIComponent(arg) : "", g = state.officer ? convos() : {};
+  const groupList = [...state.groups].sort((a, b) => a.name.localeCompare(b.name));
+  const groupsHtml = `<h3 style="margin-top:14px">Group chats</h3><button class="btn pri sm" data-a="grp-new">+ New group</button><ul class="list">${groupList.map((x) => `<li><a class="${x.id === gid ? "on" : ""}" href="#messages/${encodeURIComponent("group:" + x.id)}" style="text-decoration:none"><strong>${esc(x.name)}</strong>${x.id !== gid && groupUnread(x) ? ' <span class="badge">new</span>' : ""}<div class="muted">${x.members.length} people${isOwner(x) ? " · you own it" : ""}</div></a></li>`).join("") || `<li class="empty">No group chats yet.</li>`}</ul>`;
+  const right = grp ? `<div>${groupHeader(grp)}${chatCard("group-" + grp.id, "Chat", true)}</div>` : null;
+  if (!state.officer) return `<h1>Messages</h1><div class="dm"><div class="card">${groupsHtml.replace('<h3 style="margin-top:14px">Group chats</h3>', "")}<p class="muted">Start a group with anyone in the org. You own the groups you start.</p></div>${right || `<div class="card"><p class="empty">Pick a group or start a new one.</p></div>`}</div>`;
   const list = Object.entries(g).sort((a, b) => mt(b[1][b[1].length - 1]) - mt(a[1][a[1].length - 1]));
   if (peer) setRead(peer);
+  if (gid) setRead("group:" + gid);
   const thread = g[peer] || [];
   const others = state.users.filter((u) => u.email !== me());
   return `<h1>Messages</h1><div class="dm">
    <div class="card"><select id="dmnew"><option value="">+ New message…</option>${others.map((u) => `<option value="${esc(u.email)}">${esc(u.name)}</option>`).join("")}</select>
     <ul class="list">${list.map(([p, l]) => `<li><a class="${p === peer ? "on" : ""}" href="#messages/${encodeURIComponent(p)}" style="text-decoration:none"><strong>${esc(nameOf(p))}</strong>${p !== peer && isUnread(p, l) ? ' <span class="badge">new</span>' : ""}<div class="muted">${esc(l[l.length - 1].text.slice(0, 40))}</div></a></li>`).join("") || `<li class="empty">No conversations yet.</li>`}</ul>
-    <p class="muted">Officers only.</p></div>
-   <div class="card">${peer ? `<div class="row"><h2>${esc(nameOf(peer))}</h2>${g[peer] ? `<button class="btn sm del" data-a="dm-clear" data-peer="${esc(peer)}">Delete conversation</button>` : ""}</div><div id="thread" class="thread">${thread.map((m) => `<div class="bubble ${m.from === me() ? "mine" : ""}">${esc(m.text)}<div class="muted">${stamp(m)}</div></div>`).join("") || `<p class="empty">Say hi 👋</p>`}</div>
-     <form id="dmform" data-peer="${esc(peer)}" class="row" style="flex-wrap:nowrap;margin-top:10px"><input id="dmtext" name="text" autocomplete="off" maxlength="2000" placeholder="Write a message…"><button class="btn pri">Send</button></form>` : `<p class="empty">Pick a conversation or start a new one.</p>`}</div></div>`;
+    ${groupsHtml}<p class="muted">Direct messages are for officers. Group chats are for everyone.</p></div>
+   ${right || `<div class="card">${peer ? `<div class="row"><h2>${esc(nameOf(peer))}</h2>${g[peer] ? `<button class="btn sm del" data-a="dm-clear" data-peer="${esc(peer)}">Delete conversation</button>` : ""}</div><div id="thread" class="thread">${thread.map((m) => `<div class="bubble ${m.from === me() ? "mine" : ""}">${esc(m.text)}<div class="muted">${stamp(m)}</div></div>`).join("") || `<p class="empty">Say hi 👋</p>`}</div>
+     <form id="dmform" data-peer="${esc(peer)}" class="row" style="flex-wrap:nowrap;margin-top:10px"><input id="dmtext" name="text" autocomplete="off" maxlength="2000" placeholder="Write a message…"><button class="btn pri">Send</button></form>` : `<p class="empty">Pick a conversation or start a new one.</p>`}</div>`}</div>`;
 }
 
 // ---------- Team and project chats: only the people on the team or project, plus the President ----------
 const canChatTeam = (id) => isPresident() || (state.officer && !!id && myTeam() === id);
 const canChatProject = (p) => isPresident() || (state.officer && (onMe(p) || (!!myTeam() && (myTeam() === p.owner || (p.needsFrom || []).includes(myTeam())))));
 const chatFor = (r, arg) => {
+  if (r === "messages" && groupArg(arg)) return groupOf(groupArg(arg)) ? "group-" + groupArg(arg) : ""; // members too
   if (!state.officer || !arg) return "";
   const id = decodeURIComponent(arg);
   if (r === "teams") return team(id) && canChatTeam(id) ? "team-" + id : "";
@@ -872,11 +974,11 @@ function syncChat(id) {
   if (id) state.chat.unsub = fb.watchChat(id, (msgs) => { if (state.chat.id === id) { state.chat.msgs = msgs; render(); } });
 }
 const av = (name) => `<span class="av">${esc(String(name || "?").trim().slice(0, 1).toUpperCase())}</span>`;
-function chatCard(id, heading) {
+function chatCard(id, heading, isGroup) {
   const msgs = state.chat.id === id ? state.chat.msgs : [];
   return `<div class="card chat"><h2>${esc(heading)}</h2><div id="chatthread" class="thread">${msgs.map((m) => {
     const mine = key(m.from) === me(), who = m.name || nameOf(m.from);
-    return `<div class="msg ${mine ? "mine" : ""}">${av(who)}<div class="bubble ${mine ? "mine" : ""}"><div class="who">${esc(who)}</div>${esc(m.text)}<div class="muted">${stamp(m)}${mine || isPresident() ? ` <button type="button" class="lnk" data-a="chat-del" data-chat="${esc(id)}" data-id="${esc(m.id)}">delete</button>` : ""}</div></div></div>`;
+    return `<div class="msg ${mine ? "mine" : ""}">${av(who)}<div class="bubble ${mine ? "mine" : ""}"><div class="who">${esc(who)}</div>${esc(m.text)}<div class="muted">${stamp(m)}${mine || (isGroup ? isOwner(groupOf(id.slice(6))) : isPresident()) ? ` <button type="button" class="lnk" data-a="chat-del" data-chat="${esc(id)}" data-id="${esc(m.id)}">delete</button>` : ""}</div></div></div>`;
   }).join("") || `<p class="empty">No messages yet. Say hi 👋</p>`}</div>
   <form id="chatform" data-chat="${esc(id)}" class="row" style="flex-wrap:nowrap;margin-top:10px"><input id="chattext" name="text" autocomplete="off" maxlength="2000" placeholder="Write a message…"><button class="btn pri">Send</button></form></div>`;
 }
@@ -891,7 +993,7 @@ function renderNow() {
   if (!state.user || state.pending) return;
   let [r, arg] = (location.hash.slice(1) || "home").split("/");
   if (!state.officer && !MEMBER_TABS.includes(r)) r = "home";
-  const views = { home: state.officer ? viewHome : viewMemberHome, teams: () => viewTeams(arg), projects: () => viewProjects(arg), notes: viewNotes, calendar: viewCalendar, requests: viewRequests, messages: () => viewMessages(arg), drive: viewDrive, people: viewPeople, settings: viewSettings, profile: viewProfile, start: viewStart };
+  const views = { home: state.officer ? viewHome : viewMemberHome, teams: () => viewTeams(arg), projects: () => viewProjects(arg), notes: viewNotes, calendar: viewCalendar, requests: viewRequests, messages: () => viewMessages(arg), archive: viewArchive, drive: viewDrive, people: viewPeople, settings: viewSettings, profile: viewProfile, start: viewStart };
   if (r === "drive" && drv.need && drive.connected()) { drv.need = false; loadDrive(false); }
   syncChat(chatFor(r, arg));
   if (r === "projects" && arg) markSeen(decodeURIComponent(arg)); // opening a project you were added to clears its alert
@@ -955,6 +1057,8 @@ document.addEventListener("click", async (e) => {
   if (a.startsWith("proj-")) return projAction(a, b);
   if (a.startsWith("task-")) return taskAction(a, b);
   if (a === "home-tab") { state.homeTab = b.dataset.t; return render(); }
+  if (a.startsWith("grp-")) return groupAction(a, b);
+  if (a.startsWith("arch-")) return archAction(a, b);
   if (a === "dm-clear") return clearConversation(b.dataset.peer);
   if (a === "chat-del") { try { await fb.removeChat(b.dataset.chat, b.dataset.id); } catch (err) { alert("Could not delete: " + err.message); } return; }
   if (a === "del" && confirm("Delete this item?")) { await fb.removeItem(b.dataset.c, b.dataset.id); if (b.dataset.c === "notes") await fb.removeItem("publicNotes", b.dataset.id).catch(() => {}); }
@@ -1025,8 +1129,8 @@ function viewSettings() {
    <div class="card"><div class="row"><h2>Request forms</h2>${btn("+ Add form", "set-form-add")}</div>
     ${C.forms.length ? `<ul class="list">${C.forms.map((f, i) => `<li><div class="row"><span><strong>${esc(f.name)}</strong><div class="muted">${esc(f.desc || "")}</div></span><span>${btn("Edit", "set-form-edit", `data-i="${i}"`)} <button class="btn sm del" data-a="set-form-del" data-i="${i}">Delete</button></span></div></li>`).join("")}</ul>` : `<p class="empty">No forms yet.</p>`}</div>
    <div class="card"><div class="row"><h2>Text-alert wording</h2>${btn("Edit", "set-sms")}</div><p class="muted" style="white-space:pre-wrap">${esc(C.sms?.disclosure || "")}</p></div>
-   <div class="card"><div class="row"><h2>Slack connection</h2>${btn("Edit", "set-slack")}</div>${kv("Worker address", C.slack?.endpoint)}<p class="muted">Used to approve officers from Slack and to post officer announcements there. Leave it blank to turn both off.</p></div>
-   <div class="card"><div class="row"><h2>Starter checkpoints</h2>${btn("Edit", "set-ms")}</div><p class="muted">Each project picks its own checkpoints. This set is what "Add a starter set" adds, with dates counted back from the project's due date.</p>${C.milestones.map((m) => kv(m.weeks + " wk before", m.label)).join("")}</div>
+   <div class="card"><div class="row"><h2>Slack connection</h2>${btn("Edit", "set-slack")}</div>${kv("Worker address", C.slack?.endpoint)}${tip(`Used to approve officers from Slack and to post officer announcements there. Leave it blank to turn both off.`)}</div>
+   <div class="card"><div class="row"><h2>Starter checkpoints</h2>${btn("Edit", "set-ms")}</div>${tip(`Each project picks its own checkpoints. This set is what "Add a starter set" adds, with dates counted back from the project's due date.`)}${C.milestones.map((m) => kv(m.weeks + " wk before", m.label)).join("")}</div>
    <div class="card"><div class="row"><h2>Officer roles</h2>${btn("Edit", "set-titles")}</div><p class="muted">Organization roles in the Role dropdown: ${titles().map(esc).join(" · ")}. Every team is added to that dropdown automatically. Keep <strong>President</strong>, it is what gives the president their powers.</p></div>
    <div class="card"><h2>Start over</h2><p class="muted">Delete everything saved on this page and go back to the defaults in <code>config.js</code>.</p><button class="btn sm del" data-a="set-reset">Reset to defaults</button></div>
   </div>`;
@@ -1116,12 +1220,33 @@ fb.onAuth(async (user) => {
   }
   state.officer = role === "officer";
   state.canPreview = state.officer;
+  { // the shared name list (so people can add each other to chats by nickname), and the chats I'm in
+    const em = user.email.toLowerCase();
+    fb.watch("directory", (d) => { state.dir = d; render(); });
+    fb.getItem(role === "officer" ? "officers" : "members", em).catch(() => null).then((doc) => fb.mergeItem("directory", em, { name: (state.nick || doc?.name || user.displayName || em).slice(0, 40) })).catch(() => {});
+    const lastSubs = {};
+    fb.watchGroups(em, (d) => { // one tiny listener per chat for the newest message, to know when something is unread
+      state.groups = d;
+      for (const g of d) if (!lastSubs[g.id]) lastSubs[g.id] = fb.watchChat("group-" + g.id, (l) => { state.groupLast[g.id] = l[l.length - 1] || null; render(); }, 1);
+      for (const id of Object.keys(lastSubs)) if (!d.some((g) => g.id === id)) { lastSubs[id](); delete lastSubs[id]; delete state.groupLast[id]; }
+      render();
+    });
+  }
   try { state.setDoc = await fb.getItem("settings", "site"); applyAll(); } catch {} // calendar, Drive, forms, team links, checkpoints
   if (state.officer) {
     try { state.userState = (await fb.getItem("userState", user.email.toLowerCase())) || {}; } catch { state.userState = {}; }
     fb.watchDMs(user.email.toLowerCase(), (d) => { state.messages = d; render(); });
     const seen = new Set(), trySync = () => { if (seen.has("notes") && seen.has("publicNotes") && !state.mirrored) { state.mirrored = true; syncMirrors().catch((e) => console.error("notes sync", e)); } };
-    for (const c of ["announcements", "projects", "notes", "links", "publicLinks", "publicNotes", "pages", "tasks"]) fb.watch(c, (d) => { state[c] = d; seen.add(c); if (c === "projects") initSeen(); render(); trySync(); });
+    for (const c of ["announcements", "projects", "notes", "links", "publicLinks", "publicNotes", "pages", "tasks"]) fb.watch(c, (d) => {
+      if (c === "projects") state.allProjects = d; else if (c === "tasks") state.allTasks = d; else state[c] = d;
+      seen.add(c);
+      state.projects = state.allProjects.filter((p) => !p.completed); // completed projects live in the archive
+      state.archive = state.allProjects.filter((p) => p.completed);
+      const live = new Set(state.projects.map((p) => p.id));
+      state.tasks = state.allTasks.filter((t) => live.has(t.projectId));
+      if (c === "projects") initSeen();
+      render(); trySync();
+    });
     fb.watch("members", (d) => { state.members = d; rebuildDir(); render(); });
     fb.watch("officers", (d) => { state.officers = d; rebuildDir(); render(); });
     fb.watch("users", (d) => { state.signups = d; render(); });

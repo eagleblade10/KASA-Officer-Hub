@@ -68,6 +68,13 @@ const mem = {
   ],
   userState: [],
   chats: {},
+  groups: [],
+  directory: [
+    { id: "demo@example.com", name: "Demo Officer" },
+    { id: "jane@utexas.edu", name: "Jane (demo)" },
+    { id: "sam@utexas.edu", name: "Sam (demo)" },
+    { id: "alex@utexas.edu", name: "Alex (demo)" },
+  ],
   teamPerms: q.get("perm") ? [{ id: q.get("team") || "events", editProjects: q.get("perm").includes("dates"), manageTeam: q.get("perm").includes("roster") }] : [],
   blockedOfficers: [],
   messages: [
@@ -126,21 +133,44 @@ export async function mergeItem(c, id, data) {
   else for (const [k, v] of Object.entries(data)) cur[k] = v && typeof v === "object" && !Array.isArray(v) ? { ...cur[k], ...v } : v;
   emit(c);
 }
-// ---- team and project chats: messages live under chats/<chat id>/msgs, newest 100 ----
-export function watchChat(chatId, cb) {
-  if (configured) return F.onSnapshot(F.query(F.collection(db, "chats", chatId, "msgs"), F.orderBy("created", "desc"), F.limit(100)), (s) => cb(s.docs.map((d) => ({ id: d.id, ...d.data() })).reverse()), (e) => fail("chat", e));
-  const k = "chat:" + chatId, f = (l) => cb([...l]);
+// Group chats: the groups a person is in (members list contains their email).
+export function watchGroups(email, cb) {
+  if (configured) return F.onSnapshot(F.query(F.collection(db, "groups"), F.where("members", "array-contains", email)), (s) => cb(s.docs.map((d) => ({ id: d.id, ...d.data() }))), (e) => fail("groups", e));
+  const f = (l) => cb(l.filter((g) => g.members.includes(email)));
+  (subs.groups = subs.groups || []).push(f);
+  f([...mem.groups]);
+}
+// Team and project chats live under chats/<id>/msgs; group chats ("group-<id>") under groups/<id>/msgs.
+const msgPath = (chatId) => (chatId.startsWith("group-") ? ["groups", chatId.slice(6), "msgs"] : ["chats", chatId, "msgs"]);
+// ---- team, project and group chats: newest 100 messages ----
+export function watchChat(chatId, cb, n = 100) {
+  if (configured) return F.onSnapshot(F.query(F.collection(db, ...msgPath(chatId)), F.orderBy("created", "desc"), F.limit(n)), (s) => cb(s.docs.map((d) => ({ id: d.id, ...d.data() })).reverse()), (e) => fail("chat", e));
+  const k = "chat:" + chatId, f = (l) => cb(l.slice(-n));
   (subs[k] = subs[k] || []).push(f);
   f(mem.chats[chatId] || []);
   return () => { subs[k] = (subs[k] || []).filter((x) => x !== f); };
 }
 export async function sendChat(chatId, data) {
-  if (configured) return F.addDoc(F.collection(db, "chats", chatId, "msgs"), { ...data, created: F.serverTimestamp() });
+  if (configured) return F.addDoc(F.collection(db, ...msgPath(chatId)), { ...data, created: F.serverTimestamp() });
   (mem.chats[chatId] = mem.chats[chatId] || []).push({ id: "m" + Math.random(), ...data, created: Date.now() });
   (subs["chat:" + chatId] || []).forEach((f) => f(mem.chats[chatId]));
 }
+// Deletes every message in a chat (used when a group or a project is deleted, so nothing is left behind in the database).
+export async function deleteChat(chatId) {
+  if (!configured) { mem.chats[chatId] = []; (subs["chat:" + chatId] || []).forEach((f) => f([])); return; }
+  const snap = await F.getDocs(F.collection(db, ...msgPath(chatId)));
+  for (let i = 0; i < snap.docs.length; i += 400) {
+    const b = F.writeBatch(db);
+    snap.docs.slice(i, i + 400).forEach((d) => b.delete(d.ref));
+    await b.commit();
+  }
+}
+export async function deleteGroup(gid) {
+  await deleteChat("group-" + gid);
+  await removeItem("groups", gid);
+}
 export async function removeChat(chatId, id) {
-  if (configured) return F.deleteDoc(F.doc(db, "chats", chatId, "msgs", id));
+  if (configured) return F.deleteDoc(F.doc(db, ...msgPath(chatId), id));
   mem.chats[chatId] = (mem.chats[chatId] || []).filter((m) => m.id !== id);
   (subs["chat:" + chatId] || []).forEach((f) => f(mem.chats[chatId]));
 }
