@@ -176,3 +176,16 @@ main>h1+p,main>.row+p{margin-top:4px}
 .list li{padding:10px 0}
 .card h2{margin-bottom:10px}
 .card p{margin:6px 0}
+
+/* @mentions */
+.mention{background:rgba(31,61,130,.14);color:var(--accent);border-radius:6px;padding:0 4px;font-weight:600}
+.bubble.mine .mention{background:rgba(255,255,255,.28);color:inherit}
+.mention.me{background:rgba(139,42,51,.16);color:var(--red)}
+.mbox{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.mbox[hidden]{display:none}
+
+/* people picker (search, then add) */
+.pp{border:1px solid var(--line);border-radius:12px;padding:8px;margin-bottom:8px}
+.pp .ppchips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;max-height:110px;overflow:auto}
+.pp .ppq{width:100%}
+.pp .ppsug{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
